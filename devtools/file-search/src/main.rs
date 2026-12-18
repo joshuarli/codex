@@ -2,6 +2,7 @@ use std::io::IsTerminal;
 use std::path::Path;
 use std::process::Stdio;
 
+use async_process::Command;
 use clap::Parser;
 use codex_file_search_core::FileMatch;
 use codex_file_search_core::FileSearchOptions;
@@ -9,7 +10,6 @@ use codex_file_search_core::FileSearchResults;
 use codex_file_search_core::IndexUnit;
 use codex_file_search_core::run;
 use serde_json::json;
-use smol::process::Command;
 
 mod cli;
 
@@ -21,7 +21,7 @@ fn main() -> anyhow::Result<()> {
         write_output_as_json: cli.json,
         show_indices: cli.compute_indices && std::io::stdout().is_terminal(),
     };
-    smol::block_on(run_main(cli, reporter))
+    run_main(cli, reporter)
 }
 
 struct StdioReporter {
@@ -93,7 +93,7 @@ trait Reporter {
     fn warn_no_search_pattern(&self, search_directory: &Path);
 }
 
-async fn run_main<T: Reporter>(
+fn run_main<T: Reporter>(
     Cli {
         pattern,
         limit,
@@ -113,13 +113,13 @@ async fn run_main<T: Reporter>(
         Some(pattern) => pattern,
         None => {
             reporter.warn_no_search_pattern(&search_directory);
-            Command::new("ls")
+            let mut command = Command::new("ls");
+            command
                 .arg("-al")
                 .current_dir(search_directory)
                 .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit())
-                .status()
-                .await?;
+                .stderr(Stdio::inherit());
+            async_io::block_on(command.status())?;
             return Ok(());
         }
     };

@@ -154,7 +154,8 @@ dependencies = [
  "anyhow",
  "clap",
  "codex-file-search",
- "laputa-smol",
+ "laputa-async-io",
+ "laputa-async-process",
  "serde_json",
  "tempfile",
 ]
@@ -303,29 +304,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "laputa-async-executor"
-version = "0.3.0"
-source = "git+https://github.com/laputa-systems/smolith.git?rev=a624e7456809afeb2231e02c85ae2f3672328581#a624e7456809afeb2231e02c85ae2f3672328581"
-dependencies = [
- "laputa-async-task",
- "laputa-concurrent-queue",
- "laputa-fastrand",
- "laputa-futures-lite",
- "pin-project-lite",
- "slab",
-]
-
-[[package]]
-name = "laputa-async-fs"
-version = "0.3.0"
-source = "git+https://github.com/laputa-systems/smolith.git?rev=a624e7456809afeb2231e02c85ae2f3672328581#a624e7456809afeb2231e02c85ae2f3672328581"
-dependencies = [
- "laputa-async-lock",
- "laputa-blocking",
- "laputa-futures-lite",
-]
-
-[[package]]
 name = "laputa-async-io"
 version = "0.3.0"
 source = "git+https://github.com/laputa-systems/smolith.git?rev=a624e7456809afeb2231e02c85ae2f3672328581#a624e7456809afeb2231e02c85ae2f3672328581"
@@ -349,16 +327,6 @@ dependencies = [
  "laputa-event-listener",
  "laputa-event-listener-strategy",
  "pin-project-lite",
-]
-
-[[package]]
-name = "laputa-async-net"
-version = "0.3.0"
-source = "git+https://github.com/laputa-systems/smolith.git?rev=a624e7456809afeb2231e02c85ae2f3672328581#a624e7456809afeb2231e02c85ae2f3672328581"
-dependencies = [
- "laputa-async-io",
- "laputa-blocking",
- "laputa-futures-lite",
 ]
 
 [[package]]
@@ -393,23 +361,6 @@ dependencies = [
 name = "laputa-async-task"
 version = "0.3.0"
 source = "git+https://github.com/laputa-systems/smolith.git?rev=a624e7456809afeb2231e02c85ae2f3672328581#a624e7456809afeb2231e02c85ae2f3672328581"
-
-[[package]]
-name = "laputa-atomic-waker"
-version = "0.3.0"
-source = "git+https://github.com/laputa-systems/smolith.git?rev=a624e7456809afeb2231e02c85ae2f3672328581#a624e7456809afeb2231e02c85ae2f3672328581"
-
-[[package]]
-name = "laputa-blocking"
-version = "0.3.0"
-source = "git+https://github.com/laputa-systems/smolith.git?rev=a624e7456809afeb2231e02c85ae2f3672328581#a624e7456809afeb2231e02c85ae2f3672328581"
-dependencies = [
- "futures-io",
- "laputa-async-channel",
- "laputa-async-task",
- "laputa-futures-lite",
- "laputa-piper",
-]
 
 [[package]]
 name = "laputa-concurrent-queue"
@@ -460,38 +411,12 @@ version = "0.3.0"
 source = "git+https://github.com/laputa-systems/smolith.git?rev=a624e7456809afeb2231e02c85ae2f3672328581#a624e7456809afeb2231e02c85ae2f3672328581"
 
 [[package]]
-name = "laputa-piper"
-version = "0.3.0"
-source = "git+https://github.com/laputa-systems/smolith.git?rev=a624e7456809afeb2231e02c85ae2f3672328581#a624e7456809afeb2231e02c85ae2f3672328581"
-dependencies = [
- "futures-io",
- "laputa-atomic-waker",
- "laputa-fastrand",
-]
-
-[[package]]
 name = "laputa-polling"
 version = "0.3.0"
 source = "git+https://github.com/laputa-systems/smolith.git?rev=a624e7456809afeb2231e02c85ae2f3672328581#a624e7456809afeb2231e02c85ae2f3672328581"
 dependencies = [
  "cfg-if",
  "rustix",
-]
-
-[[package]]
-name = "laputa-smol"
-version = "0.3.0"
-source = "git+https://github.com/laputa-systems/smolith.git?rev=a624e7456809afeb2231e02c85ae2f3672328581#a624e7456809afeb2231e02c85ae2f3672328581"
-dependencies = [
- "laputa-async-channel",
- "laputa-async-executor",
- "laputa-async-fs",
- "laputa-async-io",
- "laputa-async-lock",
- "laputa-async-net",
- "laputa-async-process",
- "laputa-blocking",
- "laputa-futures-lite",
 ]
 
 [[package]]
