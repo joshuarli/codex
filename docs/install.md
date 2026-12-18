@@ -68,6 +68,26 @@ It requires Rust commit `5b7b37aefcb5b2fba3c2392bc9065b9e4602d494`, the
 release's matching nightly; normal upstream development stays on the
 repository's stable Rust pin.
 
+For a cold workspace, the pinned nightly can hydrate Git dependencies with
+Cargo's supported shallow mode without substituting any pinned sources:
+
+```toml
+# In the dedicated CARGO_HOME/config.toml used by both fetch and build:
+[unstable]
+git = "shallow-deps"
+```
+
+Run `cargo fetch --locked --target x86_64-unknown-linux-musl` from `codex-rs`
+with that nightly and Cargo home. This still checks out the exact locked Git
+commits and their declared submodules, including Rusty V8's sources.
+
+For a disconnected build, set `FLEET_TOOL_ARCHIVES` to a directory holding the
+release archives named in `.github/tools.lock.json` and `FLEET_XSH_BIN` to the
+XSH executable pinned by that Buildlib checkout. Buildlib validates and
+extracts the same archive bytes from local files with no tool download. The
+bundled bubblewrap always uses the checked-in source; its build must report
+the expected version before the final helper digest is embedded.
+
 Forge is the default, with `--no-llvm-fallback` for linked target Rust units.
 Use `--llvm-reference` only to compare the same target and nightly through
 stock Cargo; the receipt labels this separately. Prebuilt Rust std and V8,

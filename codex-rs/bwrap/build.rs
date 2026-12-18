@@ -9,6 +9,14 @@ fn main() {
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_SYSROOT_DIR");
     println!("cargo:rerun-if-env-changed=CODEX_SKIP_BWRAP_BUILD");
+    println!("cargo:rerun-if-env-changed=CODEX_REQUIRE_VENDORED_BWRAP");
+
+    assert!(
+        env::var_os("CODEX_REQUIRE_VENDORED_BWRAP").is_none()
+            || (env::var_os("CODEX_SKIP_BWRAP_BUILD").is_none()
+                && env::var_os("CODEX_BWRAP_SOURCE_DIR").is_none()),
+        "fleet release requires the checked-in bubblewrap sources without build overrides"
+    );
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let vendor_dir = manifest_dir.join("../vendor/bubblewrap");

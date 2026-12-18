@@ -93,4 +93,10 @@ chmod +x "$tmp/shims/tar"
 reject 'fixture tar failure' "$pack" "$target" "$bin" "$bin/rg" "$tmp/rejected"
 test ! -e "$tmp/rejected"
 test ! -e "$tmp/external-call"
-printf 'fleet package: verified archive, byte and mode parity, reproducibility, and 11 negative cases\n'
+build="$root/scripts/build-fleet-codex.sh"
+for override in CODEX_SKIP_BWRAP_BUILD CODEX_BWRAP_SOURCE_DIR; do
+    reject 'requires the checked-in bubblewrap sources without build overrides' \
+        env "$override=" "$build" "$target" "$tmp" "$tmp/rejected"
+    test ! -e "$tmp/rejected"
+done
+printf 'fleet package: verified archive, byte and mode parity, reproducibility, 11 package negative cases, and 2 release override rejections\n'

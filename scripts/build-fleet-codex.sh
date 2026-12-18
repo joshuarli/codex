@@ -42,6 +42,9 @@ case "$target" in
     *) die "unsupported Linux release target: $target" ;;
 esac
 [ "$(uname -s):$(uname -m)" = "Linux:${target%%-*}" ] || die "need a native $target build host"
+if [ "${CODEX_SKIP_BWRAP_BUILD+x}${CODEX_BWRAP_SOURCE_DIR+x}" ]; then
+    die 'fleet release requires the checked-in bubblewrap sources without build overrides'
+fi
 
 v8_dir=$(absolute "$2")
 out=$(absolute "$3")
@@ -52,6 +55,10 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 sources=$(git -C "$root" rev-parse --verify HEAD) || die 'a Git checkout is required'
 git_state=$(git -C "$root" status --porcelain --untracked-files=normal)
 [ -z "$git_state" ] || die 'build from a clean source checkout'
+bwrap_vendor=codex-rs/vendor/bubblewrap
+bwrap_tree=$(git -C "$root" rev-parse --verify "$sources:$bwrap_vendor")
+[ -z "$(git -C "$root" ls-files --others -- "$bwrap_vendor")" ] ||
+    die 'untracked inputs in the checked-in bubblewrap source directory'
 
 buildlib=$(absolute "${BUILDLIB_ROOT:?set BUILDLIB_ROOT to the pinned Buildlib checkout}")
 rust=$(absolute "${FLEET_RUST_BIN:?set FLEET_RUST_BIN to the native pinned toolchain bin directory}")
@@ -133,12 +140,35 @@ export FORGE_VERBOSE STABLE_GIT_COMMIT RUNNER_TEMP
 lock=$root/.github/tools.lock.json
 set -- rg
 if [ "$mode" = forge-strict ]; then set -- forge "$@"; fi
-BUILDLIB_EXECUTOR=xsh "$buildlib/setup/run" tools install "$@" --lock "$lock" --cache "$work/tools" > "$work/tool-paths"
+if [ -n "${FLEET_TOOL_ARCHIVES:-}" ]; then
+    asset_dir=$(absolute "$FLEET_TOOL_ARCHIVES")
+    xsh=$(absolute "${FLEET_XSH_BIN:?provide the Buildlib-pinned XSH binary for staged archives}")
+    runtime_lock=$buildlib/bootstrap/xsh-runtime.lock
+    runtime_sha=$(awk -v triple="$target" '$1 == triple {print $4}' "$runtime_lock")
+    runtime_size=$(awk -v triple="$target" '$1 == triple {print $3}' "$runtime_lock")
+    [ -f "$xsh" ] && [ -x "$xsh" ] && [ "$(wc -c < "$xsh")" -eq "$runtime_size" ] &&
+        [ "$(sha "$xsh")" = "$runtime_sha" ] || die 'XSH runtime does not match the Buildlib pin'
+    XSH_MODULE_PATH=$buildlib/src/buildlib/xsh
+    export XSH_MODULE_PATH
+    # Only transport differs: Buildlib still checks archive size, digest and
+    # extraction invariants, then publishes the same content-addressed payload.
+    "$xsh" "$root/scripts/fleet-offline-tool-inputs.xsh" -- "$asset_dir" \
+        tools install "$@" --lock "$lock" --cache "$work/tools" > "$work/tool-paths"
+else
+    BUILDLIB_EXECUTOR=xsh "$buildlib/setup/run" \
+        tools install "$@" --lock "$lock" --cache "$work/tools" > "$work/tool-paths"
+fi
 while IFS= read -r path; do
     case "$path" in "$work/tools/"*) PATH=$path:$PATH ;; *) die 'Buildlib returned a path outside the private tool cache' ;; esac
 done < "$work/tool-paths"
 export PATH
-BUILDLIB_EXECUTOR=xsh "$buildlib/setup/run" tools receipt "$@" --lock "$lock" --cache "$work/tools" --receipt "$work/tools.json"
+if [ -n "${FLEET_TOOL_ARCHIVES:-}" ]; then
+    "$xsh" "$XSH_MODULE_PATH/install.xsh" -- \
+        tools receipt "$@" --lock "$lock" --cache "$work/tools" --receipt "$work/tools.json"
+else
+    BUILDLIB_EXECUTOR=xsh "$buildlib/setup/run" \
+        tools receipt "$@" --lock "$lock" --cache "$work/tools" --receipt "$work/tools.json"
+fi
 rg_bin=$(command -v rg)
 case "$rg_bin" in "$work/tools/"*) ;; *) die 'ripgrep was not selected from the locked tool cache' ;; esac
 
@@ -162,9 +192,13 @@ compile() {
     fi
 }
 cd "$root/codex-rs"
+CODEX_REQUIRE_VENDORED_BWRAP=1
+export CODEX_REQUIRE_VENDORED_BWRAP
 compile --bin bwrap
 binary_dir=$CARGO_TARGET_DIR/$target/release
 strip --strip-debug --strip-unneeded "$binary_dir/bwrap"
+bwrap_version=$("$binary_dir/bwrap" --version) || die 'built bubblewrap did not report its version'
+[ "$bwrap_version" = 'bubblewrap built for Codex' ] || die 'unexpected bundled bubblewrap identity'
 CODEX_BWRAP_SHA256=$(sha "$binary_dir/bwrap")
 export CODEX_BWRAP_SHA256
 compile --bin codex --bin codex-code-mode-host --bin codex-exec-server
@@ -202,6 +236,7 @@ cat > "$work/package/codex-build-receipt.json" <<RECEIPT
   "nativeCxxSha256": "$cxx_hash",
   "v8ManifestSha256": "$v8_hash",
   "ripgrepSha256": "$rg_hash",
+  "bwrapSourceTree": "$bwrap_tree",
   "bwrapSha256": "$CODEX_BWRAP_SHA256",
   "codexSha256": "$codex_hash",
   "codeModeHostSha256": "$code_host_hash",
