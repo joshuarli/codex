@@ -381,10 +381,7 @@ use super::chat_composer_history::HistoryEntry;
 use super::chat_composer_history::HistoryEntryResponse;
 use super::chat_composer_history::HistorySearchResult;
 use super::command_popup::CommandItem;
-use super::effort_ignition::EffortIgnition;
-use super::effort_ignition::EffortTier;
-use super::effort_ignition::IGNITION_FRAME_TICK;
-use super::effort_ignition::IgnitionStyle;
+use super::effort_prompt::EffortTier;
 use super::effort_status_line::EFFORT_STATUS_LINE_FRAME_TICK;
 use super::effort_status_line::EffortStatusLineTransition;
 use super::file_search_popup::FileSearchPopup;
@@ -693,8 +690,6 @@ pub(crate) struct ChatComposer {
     frame_requester: Option<FrameRequester>,
     sparkle: sparkle::Sparkle,
     effort_tier: Option<EffortTier>,
-    effort_animation_style: Option<IgnitionStyle>,
-    effort_ignition: Option<EffortIgnition>,
     voice_strip: Option<VoiceStrip>,
     effort_status_line_transition: Option<EffortStatusLineTransition>,
     effort_observed: bool,
@@ -862,8 +857,6 @@ impl ChatComposer {
             frame_requester: None,
             sparkle: sparkle::Sparkle::default(),
             effort_tier: None,
-            effort_animation_style: None,
-            effort_ignition: None,
             voice_strip: None,
             effort_status_line_transition: None,
             effort_observed: false,
@@ -910,9 +903,8 @@ impl ChatComposer {
         self.frame_requester = Some(frame_requester);
     }
 
-    /// Records the effective reasoning tier, captures the outgoing status
-    /// line, and queues the one-shot effects for a genuine Max/Ultra change
-    /// after the initial baseline.
+    /// Records the effective reasoning tier and transitions the outgoing status
+    /// line for a genuine Max/Ultra change after the initial baseline.
     pub(crate) fn set_active_reasoning_effort(
         &mut self,
         effort: Option<&ReasoningEffort>,
@@ -925,15 +917,11 @@ impl ChatComposer {
             return false;
         }
         self.effort_tier = tier;
-        self.effort_ignition = None;
         self.effort_status_line_transition = None;
         if let Some(tier) = tier
             && !is_baseline
             && animations_enabled
         {
-            let style = IgnitionStyle::random(self.effort_animation_style);
-            self.effort_ignition = Some(EffortIgnition::new(tier, style));
-            self.effort_animation_style = Some(style);
             let previous = self.with_status_surface_content(StatusLineFocus::Focused, |status| {
                 status.and_then(StatusLine::as_native).cloned()
             });
@@ -955,7 +943,6 @@ impl ChatComposer {
     ) {
         self.effort_tier = EffortTier::from_effort(effort);
         self.effort_observed = true;
-        self.effort_ignition = None;
         self.effort_status_line_transition = None;
     }
 
@@ -4931,12 +4918,7 @@ impl ChatComposer {
                         .fg(crate::terminal_palette::best_color((246, 197, 67)))
                         .bold()
                 } else if let Some(tier) = self.effort_tier {
-                    let charge = self
-                        .effort_ignition
-                        .as_ref()
-                        .map(EffortIgnition::charge_alpha)
-                        .unwrap_or(1.0);
-                    tier.prompt(charge)
+                    tier.prompt()
                 } else {
                     "›".bold()
                 }
@@ -5037,27 +5019,6 @@ impl ChatComposer {
                     &"↓".dim(),
                     1,
                 );
-            }
-        }
-        if matches!(self.popups.active, ActivePopup::None)
-            && let Some(ignition) = &self.effort_ignition
-            && !ignition.is_finished()
-        {
-            let protected_top = if remote_images_rect.is_empty() {
-                textarea_rect.y
-            } else {
-                remote_images_rect.y
-            };
-            let protected = Rect::new(
-                composer_rect.x,
-                protected_top,
-                composer_rect.width,
-                textarea_rect.bottom().saturating_sub(protected_top),
-            );
-            if ignition.render(composer_rect, protected, buf)
-                && let Some(frame_requester) = &self.frame_requester
-            {
-                frame_requester.schedule_frame_in(IGNITION_FRAME_TICK);
             }
         }
         drop(state);

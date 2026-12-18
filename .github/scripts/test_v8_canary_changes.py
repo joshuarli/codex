@@ -40,7 +40,7 @@ version = "149.2.0"
         for path in (
             "scripts/codex_package/v8.py",
             "public/scripts/codex_package/test_v8.py",
-            "public/.github/workflows/rust-release.yml",
+            "public/.github/scripts/test-fleet-codex-package.sh",
             ".github/workflows/standalone-package.yml",
             "codex-rs/code-mode-host/src/main.rs",
             "codex-rs/code-mode-runtime/tests/array_sort.rs",

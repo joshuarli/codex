@@ -2,21 +2,17 @@
 
 ### System requirements
 
-| Requirement                 | Details                                                         |
-| --------------------------- | --------------------------------------------------------------- |
-| Operating systems           | macOS 12+, Ubuntu 20.04+/Debian 10+, or Windows 11 **via WSL2** |
-| Git (optional, recommended) | 2.23+ for built-in PR helpers                                   |
-| RAM                         | 4-GB minimum (8-GB recommended)                                 |
-
-### DotSlash
-
-The GitHub Release also contains a [DotSlash](https://dotslash-cli.com/) file for the Codex CLI named `codex`. Using a DotSlash file makes it possible to make a lightweight commit to source control to ensure all contributors use the same version of an executable, regardless of what platform they use for development.
+| Requirement                 | Details                                   |
+| --------------------------- | ----------------------------------------- |
+| Operating systems           | Apple Silicon macOS or x86-64/arm64 Linux |
+| Git (optional, recommended) | 2.23+ for built-in PR helpers             |
+| RAM                         | 4-GB minimum (8-GB recommended)           |
 
 ### Build from source
 
 ```bash
 # Clone the repository and navigate to the root of the Cargo workspace.
-git clone https://github.com/openai/codex.git
+git clone https://github.com/joshuarli/codex.git
 cd codex/codex-rs
 
 # Install the Rust toolchain, if necessary.
@@ -48,6 +44,34 @@ just test
 # Avoid `--all-features` for routine local runs because it increases build
 # time and `target/` disk usage by compiling additional feature combinations.
 ```
+
+### Assemble a prebuilt fleet candidate
+
+The fleet targets are `x86_64-unknown-linux-musl`,
+`aarch64-unknown-linux-musl`, and `aarch64-apple-darwin`. There is no tag
+publisher in this fork. From a qualified build's staged output, assemble one
+installer-compatible artifact without publishing it:
+
+```sh
+# On Linux, export the exact digest from the build receipt first.
+CODEX_BWRAP_SHA256="$built_bwrap_digest" scripts/package-fleet-codex.sh \
+  x86_64-unknown-linux-musl /path/to/bin /path/to/rg ./candidate-amd64
+```
+
+Use fleet-pinned GNU tar, gzip and sha256sum, Python 3, and readelf for Linux or
+lipo for macOS. Inputs are `codex`, `codex-code-mode-host`,
+`codex-exec-server`, `rg`, and `bwrap` (Linux only). The last step before
+compiling Codex on Linux is to finalize `bwrap`, hash its bytes and pass the
+digest as `CODEX_BWRAP_SHA256` so Codex embeds it. Stage those same bytes and
+pass the same digest to this packager. macOS inputs are already signed when
+signing is required; the packager does not strip or re-sign them.
+
+The new output directory contains `codex-package-<target>.tar.gz` and
+`codex-package_SHA256SUMS`. The v1 layout is the same as the current upstream
+`usr` installer contract. This command does not build, download, validate
+runtime behavior, publish, or change the installer pin. Static ELF checks
+cannot establish the libc implementation by themselves; keep the exact build
+receipt and run artifact qualification before promotion.
 
 ## Tracing / verbose logging
 
