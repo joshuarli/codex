@@ -85,8 +85,8 @@ async fn daemon_launch_telemetry_counts_one_failure_without_exposing_unknown_os_
 }
 
 #[test]
-fn daemon_launch_telemetry_records_once_on_connection_update_or_early_return() {
-    for mode in [Some("in_process"), Some("update_requested"), None] {
+fn daemon_launch_telemetry_records_once_on_connection_or_early_return() {
+    for mode in [Some("in_process"), Some("local_daemon"), None] {
         let observations = std::cell::RefCell::new(Vec::new());
         let launch = daemon_telemetry::Launch(Some(|actual| {
             observations.borrow_mut().push(actual);
