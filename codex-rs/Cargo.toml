@@ -167,7 +167,6 @@ members = [
     "statsig",
     "terminal-detection",
     "test-binary-support",
-    "thread-manager-sample",
     "thread-context-ids",
     "thread-context-ids/tests/support",
     "thread-store",

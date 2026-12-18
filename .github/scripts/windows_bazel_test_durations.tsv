@@ -215,7 +215,6 @@
 //codex-rs/skills:skills-unit-tests	59
 //codex-rs/state:state-unit-tests	242
 //codex-rs/test-binary-support:test-binary-support-unit-tests	48
-//codex-rs/thread-manager-sample:codex-thread-manager-sample-bin-unit-tests	47
 //codex-rs/thread-store:thread-store-unit-tests	95
 //codex-rs/tools:tools-json_schema_policy_fixtures-test-windows-cross	34
 //codex-rs/tools:tools-unit-tests	37
