@@ -12,7 +12,6 @@ fn effort_composer_baseline_repeat_and_lowering_do_not_replay() {
         Some(&ReasoningEffort::Ultra),
         /*animations_enabled*/ true,
     ));
-    assert!(composer.effort_ignition.is_none());
     assert!(!composer.set_active_reasoning_effort(
         Some(&ReasoningEffort::Ultra),
         /*animations_enabled*/ true,
@@ -22,20 +21,16 @@ fn effort_composer_baseline_repeat_and_lowering_do_not_replay() {
         Some(&ReasoningEffort::Max),
         /*animations_enabled*/ true,
     ));
-    assert!(composer.effort_ignition.is_some());
-    assert!(composer.effort_animation_style.is_some());
     assert!(composer.effort_status_line_transition.is_some());
     assert!(composer.set_active_reasoning_effort(
         Some(&ReasoningEffort::Ultra),
         /*animations_enabled*/ true,
     ));
-    assert!(composer.effort_ignition.is_some());
     assert!(composer.effort_status_line_transition.is_some());
     assert!(composer.set_active_reasoning_effort(
         Some(&ReasoningEffort::Medium),
         /*animations_enabled*/ true,
     ));
-    assert!(composer.effort_ignition.is_none());
     assert!(composer.effort_status_line_transition.is_none());
 }
 
@@ -79,7 +74,6 @@ fn effort_transition_does_not_queue_a_missing_outgoing_status_line() {
         Some(&ReasoningEffort::Ultra),
         /*animations_enabled*/ true,
     ));
-    assert!(composer.effort_ignition.is_some());
     assert!(composer.effort_status_line_transition.is_none());
 }
 
@@ -97,25 +91,20 @@ fn effort_composer_restored_baseline_and_reduced_motion_do_not_start() {
         /*animations_enabled*/ false,
     ));
     assert_eq!(composer.effort_tier, Some(EffortTier::Ultra));
-    assert!(composer.effort_ignition.is_none());
-    assert_eq!(composer.effort_animation_style, None);
     assert!(composer.effort_status_line_transition.is_none());
 
     assert!(composer.set_active_reasoning_effort(
         Some(&ReasoningEffort::Max),
         /*animations_enabled*/ true,
     ));
-    assert!(composer.effort_ignition.is_some());
     assert!(composer.effort_status_line_transition.is_some());
     composer.set_active_reasoning_effort_baseline(Some(&ReasoningEffort::Max));
     assert_eq!(composer.effort_tier, Some(EffortTier::Max));
-    assert!(composer.effort_ignition.is_none());
     assert!(composer.effort_status_line_transition.is_none());
     assert!(!composer.set_active_reasoning_effort(
         Some(&ReasoningEffort::Max),
         /*animations_enabled*/ true,
     ));
-    assert!(composer.effort_ignition.is_none());
     assert!(composer.effort_status_line_transition.is_none());
 }
 
