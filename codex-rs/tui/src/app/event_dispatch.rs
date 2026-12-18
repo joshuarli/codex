@@ -20,7 +20,6 @@ use crate::app_server_session::UnsupportedLegacyPermissionProfile;
 use crate::app_server_session::turn_permissions_overrides;
 use crate::backend_id::ThreadKey;
 use crate::config_update::format_config_error;
-use crate::external_agent_config_migration::flow::ExternalAgentConfigMigrationFlowOutcome;
 use crate::pager_overlay::TranscriptHistoryState;
 use crate::session_resume::cwds_differ;
 use codex_app_server_client::AppServerEvent;
@@ -2399,7 +2398,6 @@ impl App {
             | AppEvent::ExportTranscript { .. }
             | AppEvent::ClearUi { .. }
             | AppEvent::ImplementPlanInFreshSession { .. }
-            | AppEvent::OpenExternalAgentConfigMigration
             | AppEvent::ResumeUnarchivedThread(..)
             | AppEvent::ResumeSessionByIdOrName(..)
             | AppEvent::ArchiveCurrentThread

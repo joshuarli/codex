@@ -749,9 +749,7 @@ impl App {
                 }
                 return;
             }
-            ServerNotification::ExternalAgentConfigImportCompleted(notification) => {
-                let should_report_completion = app_server_client
-                    .consume_external_agent_config_import_completion(&notification.import_id);
+            ServerNotification::ExternalAgentConfigImportCompleted(_) => {
                 if !app_server_client.uses_remote_workspace()
                     && let Err(err) = self.refresh_in_memory_config_from_disk().await
                 {
@@ -764,11 +762,6 @@ impl App {
                 self.chat_widget.refresh_plugin_mentions();
                 self.chat_widget.submit_op(AppCommand::reload_user_config());
                 self.fetch_plugins_list(app_server_client, cwd);
-                if should_report_completion {
-                    self.chat_widget.add_plain_history_lines(
-                        crate::external_agent_config_migration::flow::external_agent_config_migration_finished_lines(notification),
-                    );
-                }
                 return;
             }
             ServerNotification::AppListUpdated(notification) => {
