@@ -1,22 +1,27 @@
 use std::io::IsTerminal;
 use std::path::Path;
+use std::process::Stdio;
 
 use clap::Parser;
-use codex_file_search::Cli;
-use codex_file_search::FileMatch;
-use codex_file_search::Reporter;
-use codex_file_search::run_main;
+use codex_file_search_core::FileMatch;
+use codex_file_search_core::FileSearchOptions;
+use codex_file_search_core::FileSearchResults;
+use codex_file_search_core::IndexUnit;
+use codex_file_search_core::run;
 use serde_json::json;
+use smol::process::Command;
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+mod cli;
+
+use cli::Cli;
+
+fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let reporter = StdioReporter {
         write_output_as_json: cli.json,
         show_indices: cli.compute_indices && std::io::stdout().is_terminal(),
     };
-    run_main(cli, reporter).await?;
-    Ok(())
+    smol::block_on(run_main(cli, reporter))
 }
 
 struct StdioReporter {
@@ -80,4 +85,69 @@ impl Reporter for StdioReporter {
             search_directory.to_string_lossy()
         );
     }
+}
+
+trait Reporter {
+    fn report_match(&self, file_match: &FileMatch);
+    fn warn_matches_truncated(&self, total_match_count: usize, shown_match_count: usize);
+    fn warn_no_search_pattern(&self, search_directory: &Path);
+}
+
+async fn run_main<T: Reporter>(
+    Cli {
+        pattern,
+        limit,
+        cwd,
+        compute_indices,
+        json: _,
+        exclude,
+        threads,
+    }: Cli,
+    reporter: T,
+) -> anyhow::Result<()> {
+    let search_directory = match cwd {
+        Some(dir) => dir,
+        None => std::env::current_dir()?,
+    };
+    let pattern_text = match pattern {
+        Some(pattern) => pattern,
+        None => {
+            reporter.warn_no_search_pattern(&search_directory);
+            Command::new("ls")
+                .arg("-al")
+                .current_dir(search_directory)
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status()
+                .await?;
+            return Ok(());
+        }
+    };
+
+    let FileSearchResults {
+        total_match_count,
+        matches,
+    } = run(
+        &pattern_text,
+        vec![search_directory.to_path_buf()],
+        FileSearchOptions {
+            limit,
+            exclude,
+            threads,
+            index_unit: compute_indices.then_some(IndexUnit::Scalar),
+            respect_gitignore: true,
+        },
+        /*cancel_flag*/ None,
+    )?;
+    let match_count = matches.len();
+    let matches_truncated = total_match_count > match_count;
+
+    for file_match in matches {
+        reporter.report_match(&file_match);
+    }
+    if matches_truncated {
+        reporter.warn_matches_truncated(total_match_count, match_count);
+    }
+
+    Ok(())
 }
