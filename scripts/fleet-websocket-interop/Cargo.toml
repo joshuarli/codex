@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "fleet-websocket-interop"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+futures-util = { version = "=0.3.34", features = ["sink"] }
+h12tiny-web = { git = "https://github.com/laputa-systems/smolith", rev = "a624e7456809afeb2231e02c85ae2f3672328581", default-features = false, features = ["websocket-client"] }
+tokio = { version = "=1.52.3", features = ["macros", "net", "rt", "sync", "time"] }
+tokio-tungstenite = { git = "https://github.com/openai-oss-forks/tokio-tungstenite", rev = "7a920470d62138955446b64220c7609e46ad770e" }
+tokio-util = { version = "=0.7.18", features = ["compat"] }

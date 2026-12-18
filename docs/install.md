@@ -45,6 +45,42 @@ just test
 # time and `target/` disk usage by compiling additional feature combinations.
 ```
 
+### Build a static-musl Linux release candidate
+
+On a **native musl** x86-64 or arm64 build host, prepare the exact
+`nightly-2026-11-09` musl rustc/Cargo, a native musl C/C++ toolchain with
+static build dependencies, and an offline Cargo source cache for the checked-in
+lock. Stage the target's upstream Rusty V8 archive, Rust bindings and original
+pinned checksum manifest in one directory (the existing
+`setup-rusty-v8` action documents the filenames). Then run from a clean checkout:
+
+```sh
+BUILDLIB_ROOT=/path/to/pinned/buildlib \
+FLEET_RUST_BIN=/path/to/nightly-2026-11-09/bin \
+CARGO_HOME=/path/to/prepared/cargo-home \
+  scripts/build-fleet-codex.sh x86_64-unknown-linux-musl /path/to/pinned-v8 ../candidate-amd64
+```
+
+The entry point uses Buildlib revision `251b059ba139c87f4e0b7c41ada8b852d32357c4`
+and its XSH installer to acquire the Forge and ripgrep packages in
+`.github/tools.lock.json`. It verifies the V8 inputs without downloading them.
+It requires Rust commit `5b7b37aefcb5b2fba3c2392bc9065b9e4602d494`, the
+release's matching nightly; normal upstream development stays on the
+repository's stable Rust pin.
+
+Forge is the default, with `--no-llvm-fallback` for linked target Rust units.
+Use `--llvm-reference` only to compare the same target and nightly through
+stock Cargo; the receipt labels this separately. Prebuilt Rust std and V8,
+native C/C++ and compiler-host code are not claimed as Forge codegen. The
+script finalizes and hashes `bwrap` before building the CLI, rejects dynamic
+executables in the assembled package, and emits `codex-build-receipt.json` with
+the archive hash, source, tool, lock and input digests. Neither mode publishes.
+
+The prebuilt assembly command below emits no source build receipt. A static ELF
+alone is not evidence of musl provenance; do not promote a prebuilt assembly
+without the source receipt and native qualification. The Linux release recipe
+is a candidate until full builds and replay pass on **both** architectures.
+
 ### Assemble a prebuilt fleet candidate
 
 The fleet targets are `x86_64-unknown-linux-musl`,
