@@ -2916,34 +2916,42 @@ impl std::fmt::Display for PromptDecodeError {
     }
 }
 
-fn decode_prompt_bytes(input: &[u8]) -> Result<String, PromptDecodeError> {
-    let input = input.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(input);
+fn decode_prompt_bytes(mut input: Vec<u8>) -> Result<String, PromptDecodeError> {
+    const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+    let offset = if input.starts_with(UTF8_BOM) {
+        UTF8_BOM.len()
+    } else {
+        0
+    };
+    let payload = &input[offset..];
 
-    if input.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) {
+    if payload.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) {
         return Err(PromptDecodeError::UnsupportedBom {
             encoding: "UTF-32LE",
         });
     }
 
-    if input.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
+    if payload.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
         return Err(PromptDecodeError::UnsupportedBom {
             encoding: "UTF-32BE",
         });
     }
 
-    if let Some(rest) = input.strip_prefix(&[0xFF, 0xFE]) {
+    if let Some(rest) = payload.strip_prefix(&[0xFF, 0xFE]) {
         return decode_utf16(rest, "UTF-16LE", u16::from_le_bytes);
     }
 
-    if let Some(rest) = input.strip_prefix(&[0xFE, 0xFF]) {
+    if let Some(rest) = payload.strip_prefix(&[0xFE, 0xFF]) {
         return decode_utf16(rest, "UTF-16BE", u16::from_be_bytes);
     }
 
-    std::str::from_utf8(input)
-        .map(str::to_string)
-        .map_err(|e| PromptDecodeError::InvalidUtf8 {
-            valid_up_to: e.valid_up_to(),
-        })
+    // Transfer the allocation from read_to_end instead of copying the prompt.
+    if offset != 0 {
+        drop(input.drain(..offset));
+    }
+    String::from_utf8(input).map_err(|err| PromptDecodeError::InvalidUtf8 {
+        valid_up_to: err.utf8_error().valid_up_to(),
+    })
 }
 
 fn decode_utf16(
@@ -2987,7 +2995,7 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
         std::process::exit(1);
     }
 
-    let buffer = match decode_prompt_bytes(&bytes) {
+    let buffer = match decode_prompt_bytes(bytes) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Failed to read prompt from stdin: {e}");
@@ -3009,11 +3017,19 @@ fn read_prompt_from_stdin(behavior: StdinPromptBehavior) -> Option<String> {
 }
 
 fn prompt_with_stdin_context(prompt: &str, stdin_text: &str) -> String {
-    let mut combined = format!("{prompt}\n\n<stdin>\n{stdin_text}");
-    if !stdin_text.ends_with('\n') {
+    const BEGIN: &str = "\n\n<stdin>\n";
+    const END: &str = "</stdin>";
+    let add_newline = !stdin_text.ends_with('\n');
+    let mut combined = String::with_capacity(
+        prompt.len() + BEGIN.len() + stdin_text.len() + usize::from(add_newline) + END.len(),
+    );
+    combined.push_str(prompt);
+    combined.push_str(BEGIN);
+    combined.push_str(stdin_text);
+    if add_newline {
         combined.push('\n');
     }
-    combined.push_str("</stdin>");
+    combined.push_str(END);
     combined
 }
 

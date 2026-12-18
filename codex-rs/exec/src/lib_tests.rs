@@ -169,10 +169,41 @@ fn builds_custom_review_request_trims_prompt() {
 }
 
 #[test]
+fn decode_prompt_bytes_reuses_utf8_buffer() {
+    for bytes in [b"caf\xc3\xa9\n".as_slice(), b"\xef\xbb\xbfcaf\xc3\xa9\n"] {
+        let input = bytes.to_vec();
+        let address = input.as_ptr();
+        let decoded = decode_prompt_bytes(input).expect("decode piped UTF-8");
+        assert_eq!(decoded, "café\n");
+        assert_eq!(decoded.as_ptr(), address);
+    }
+}
+
+#[test]
+fn decode_prompt_bytes_reports_offset_after_utf8_bom() {
+    let input = vec![0xEF, 0xBB, 0xBF, b'a', 0xFF];
+    let error = decode_prompt_bytes(input).expect_err("invalid UTF-8 should fail");
+    assert_eq!(error, PromptDecodeError::InvalidUtf8 { valid_up_to: 1 });
+}
+
+#[test]
+fn decode_prompt_bytes_retains_non_utf8_bom_detection_after_utf8_bom() {
+    let input = vec![0xEF, 0xBB, 0xBF, 0xFF, 0xFE, b'x', 0x00];
+    assert_eq!(decode_prompt_bytes(input).expect("decode nested BOM"), "x");
+    let input = vec![0xEF, 0xBB, 0xBF, 0xFF, 0xFE, 0x00, 0x00];
+    assert_eq!(
+        decode_prompt_bytes(input).expect_err("UTF-32 remains unsupported"),
+        PromptDecodeError::UnsupportedBom {
+            encoding: "UTF-32LE"
+        }
+    );
+}
+
+#[test]
 fn decode_prompt_bytes_strips_utf8_bom() {
     let input = [0xEF, 0xBB, 0xBF, b'h', b'i', b'\n'];
 
-    let out = decode_prompt_bytes(&input).expect("decode utf-8 with BOM");
+    let out = decode_prompt_bytes(input.to_vec()).expect("decode utf-8 with BOM");
 
     assert_eq!(out, "hi\n");
 }
@@ -182,7 +213,7 @@ fn decode_prompt_bytes_decodes_utf16le_bom() {
     // UTF-16LE BOM + "hi\n"
     let input = [0xFF, 0xFE, b'h', 0x00, b'i', 0x00, b'\n', 0x00];
 
-    let out = decode_prompt_bytes(&input).expect("decode utf-16le with BOM");
+    let out = decode_prompt_bytes(input.to_vec()).expect("decode utf-16le with BOM");
 
     assert_eq!(out, "hi\n");
 }
@@ -192,7 +223,7 @@ fn decode_prompt_bytes_decodes_utf16be_bom() {
     // UTF-16BE BOM + "hi\n"
     let input = [0xFE, 0xFF, 0x00, b'h', 0x00, b'i', 0x00, b'\n'];
 
-    let out = decode_prompt_bytes(&input).expect("decode utf-16be with BOM");
+    let out = decode_prompt_bytes(input.to_vec()).expect("decode utf-16be with BOM");
 
     assert_eq!(out, "hi\n");
 }
@@ -205,7 +236,7 @@ fn decode_prompt_bytes_rejects_utf32le_bom() {
         0x00,
     ];
 
-    let err = decode_prompt_bytes(&input).expect_err("utf-32le should be rejected");
+    let err = decode_prompt_bytes(input.to_vec()).expect_err("utf-32le should be rejected");
 
     assert_eq!(
         err,
@@ -223,7 +254,7 @@ fn decode_prompt_bytes_rejects_utf32be_bom() {
         b'\n',
     ];
 
-    let err = decode_prompt_bytes(&input).expect_err("utf-32be should be rejected");
+    let err = decode_prompt_bytes(input.to_vec()).expect_err("utf-32be should be rejected");
 
     assert_eq!(
         err,
@@ -238,7 +269,7 @@ fn decode_prompt_bytes_rejects_invalid_utf8() {
     // Invalid UTF-8 sequence: 0xC3 0x28
     let input = [0xC3, 0x28];
 
-    let err = decode_prompt_bytes(&input).expect_err("invalid utf-8 should fail");
+    let err = decode_prompt_bytes(input.to_vec()).expect_err("invalid utf-8 should fail");
 
     assert_eq!(err, PromptDecodeError::InvalidUtf8 { valid_up_to: 0 });
 }
