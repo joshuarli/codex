@@ -26,7 +26,6 @@ pub enum SlashCommand {
     AutoReview,
     Memories,
     Skills,
-    Import,
     Hooks,
     Review,
     Rename,
@@ -119,7 +118,6 @@ impl SlashCommand {
             SlashCommand::Diff => "show git diff (including untracked files)",
             SlashCommand::Mention => "mention a file",
             SlashCommand::Skills => "use skills to improve how Codex performs specific tasks",
-            SlashCommand::Import => "import setup, this project, and recent chats from Claude Code",
             SlashCommand::Hooks => "view and manage lifecycle hooks",
             SlashCommand::Daemon => "Manage the local background server",
             SlashCommand::Rc => "manage remote control for the local background server",
@@ -278,7 +276,6 @@ impl SlashCommand {
             | SlashCommand::Recap
             | SlashCommand::Export
             | SlashCommand::ElevateSandbox
-            | SlashCommand::Import
             | SlashCommand::Review
             | SlashCommand::Plan
             | SlashCommand::Cd
@@ -363,6 +360,16 @@ mod tests {
     use std::str::FromStr;
 
     use super::SlashCommand;
+
+    #[test]
+    fn retired_external_agent_import_is_not_a_builtin_command() {
+        assert!("import".parse::<SlashCommand>().is_err());
+        let commands = super::built_in_slash_commands();
+        assert!(!commands.iter().any(|(name, _)| *name == "import"));
+        for name in ["resume", "export", "skills", "hooks", "mcp"] {
+            assert!(commands.iter().any(|(command, _)| *command == name));
+        }
+    }
 
     #[test]
     fn stop_command_is_canonical_name() {

@@ -216,7 +216,6 @@ pub(crate) async fn make_test_app() -> Box<App> {
         reconnect: Default::default(),
         daemon_cli_executable: None,
         pending_update_action: None,
-        daemon_restart: None,
         remote_control_pending: false,
         pending_shutdown_exit_thread_id: None,
         windows_sandbox: WindowsSandboxState::default(),

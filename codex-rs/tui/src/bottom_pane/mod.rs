@@ -135,7 +135,7 @@ pub(crate) use voice_strip::VoiceStripPhase;
 pub(crate) use voice_strip::VoiceStripState;
 mod bottom_pane_view;
 mod composer_gap;
-mod effort_ignition;
+mod effort_prompt;
 mod view_stack;
 pub(crate) use view_stack::CenteredView;
 pub(crate) use view_stack::DialogOverlay;
@@ -495,10 +495,9 @@ impl BottomPane {
         self.request_redraw();
     }
 
-    /// Mirrors the effective reasoning effort into the composer so its next
-    /// visible frame can play a one-shot Max/Ultra effect.
+    /// Mirrors the effective reasoning effort into the composer and status line.
     pub(crate) fn set_active_reasoning_effort(&mut self, effort: Option<&ReasoningEffort>) {
-        let animations_enabled = effort_ignition::effort_animation_enabled(
+        let animations_enabled = effort_prompt::effort_animation_enabled(
             self.animations_enabled && self.effects.effort,
             effective_stdout_color_level(),
         );

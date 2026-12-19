@@ -23,7 +23,7 @@ local daemon: true
   deprecated settings.
 
   These warnings may reflect settings from when the background server started.
-  If you’ve already fixed them, use /daemon to restart it.
+  If you’ve already fixed them, manage the service on its original host.
 
 
 

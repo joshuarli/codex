@@ -67,7 +67,7 @@ async fn harness_startup_requests_statsig_evaluations() -> Result<()> {
             ("app-server", true),
             ("app-server-runtime", true),
             #[cfg(unix)]
-            ("daemon", true),
+            ("app-server-unix", true),
             ("exec", true),
             ("tui", true),
             #[cfg(unix)]
@@ -79,7 +79,7 @@ async fn harness_startup_requests_statsig_evaluations() -> Result<()> {
             ("remote", true),
         ] {
             let tui = matches!(mode, "tui" | "tui-daemon");
-            // Keep the managed daemon's Unix socket path short.
+            // Keep the foreground app-server Unix socket path short.
             #[cfg(unix)]
             let home = tempfile::tempdir_in("/tmp")?;
             #[cfg(not(unix))]
@@ -114,7 +114,7 @@ async fn harness_startup_requests_statsig_evaluations() -> Result<()> {
             let listen = format!("unix://{}/app-server.sock", cwd.display());
             let args = match mode {
                 "app-server" | "app-server-runtime" => vec!["app-server"],
-                "daemon" => vec!["app-server", "--managed-daemon", "--listen", &listen],
+                "app-server-unix" => vec!["app-server", "--listen", &listen],
                 "exec" => vec!["exec", "--skip-git-repo-check", "fixture prompt"],
                 "tui" => vec!["--no-daemon", "--no-alt-screen"],
                 "tui-daemon" => vec!["--remote", "unix://", "--no-alt-screen"],

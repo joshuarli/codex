@@ -8,15 +8,11 @@ use codex_app_server::AppServerTransport;
 use codex_app_server_daemon::LifecycleCommand as AppServerLifecycleCommand;
 use codex_app_server_daemon::LifecycleOutput as AppServerLifecycleOutput;
 use codex_app_server_daemon::LifecycleStatus as AppServerLifecycleStatus;
-use codex_app_server_daemon::RemoteControlReadyOutput as AppServerRemoteControlReadyOutput;
 use codex_app_server_daemon::RemoteControlReadyStatus as AppServerRemoteControlReadyStatus;
-use codex_app_server_daemon::RemoteControlStartOutput as AppServerRemoteControlStartOutput;
 use codex_app_server_protocol::RemoteControlConnectionStatus;
 use codex_app_server_protocol::RemoteControlPairingStartResponse;
 use codex_arg0::Arg0DispatchPaths;
 use codex_config::LoaderOverrides;
-use codex_core::config::ConfigBuilder;
-use codex_features::Feature;
 use codex_protocol::protocol::SessionSource;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_cli::CliConfigOverrides;
@@ -36,7 +32,7 @@ pub(crate) struct RemoteControlCommand {
     #[arg(long = "json", global = true)]
     json: bool,
 
-    /// Run an embedded app-server in the foreground until Ctrl-C.
+    /// Compatibility flag. Plain remote-control always runs in the foreground.
     #[arg(long = "no-daemon")]
     pub(super) no_daemon: bool,
 
@@ -57,7 +53,8 @@ impl RemoteControlCommand {
 
 #[derive(Debug, Clone, Copy, clap::Subcommand)]
 pub(super) enum RemoteControlSubcommand {
-    /// Start the app-server daemon with remote control enabled.
+    /// Legacy detached launch; use `codex remote-control` in the foreground.
+    #[clap(hide = true)]
     Start,
 
     /// Stop the app-server daemon.
@@ -77,59 +74,15 @@ pub(crate) async fn run(
     }
 
     if command.subcommand.is_none() {
-        if command.no_daemon || command.json || !daemon_eligible(&root_config_overrides).await? {
-            run_foreground_remote_control(command.json, arg0_paths, root_config_overrides).await?;
-        } else {
-            print_remote_control_progress(
-                command.json,
-                "Starting app-server daemon with remote control enabled...",
-            )?;
-            let daemon = match codex_app_server_daemon::start_with_features(&Default::default())
-                .await
-            {
-                Ok(daemon) => daemon,
-                #[cfg(windows)]
-                Err(error) if error.is::<codex_app_server_daemon::DetachedLaunchRestricted>() => {
-                    return run_foreground_remote_control(
-                        command.json,
-                        arg0_paths,
-                        root_config_overrides,
-                    )
-                    .await;
-                }
-                Err(error) => return Err(error),
-            };
-            if daemon.backend.is_none() {
-                return run_foreground_remote_control(
-                    command.json,
-                    arg0_paths,
-                    root_config_overrides,
-                )
-                .await;
-            }
-            let remote_control = codex_app_server_daemon::enable_remote_control_on_socket(
-                &daemon.socket_path,
-                FOREGROUND_SOCKET_CONNECT_TIMEOUT,
-                FOREGROUND_SOCKET_CONNECT_RETRY_DELAY,
-            )
-            .await?;
-            let output = AppServerRemoteControlReadyOutput {
-                daemon: AppServerRemoteControlStartOutput::Start(daemon),
-                remote_control,
-            };
-            print_remote_control_start_output(&output, command.json)?;
-        }
+        run_foreground_remote_control(command.json, arg0_paths, root_config_overrides).await?;
         return Ok(());
     }
 
     match command.subcommand {
         Some(RemoteControlSubcommand::Start) => {
-            print_remote_control_progress(
-                command.json,
-                "Starting app-server daemon with remote control enabled...",
-            )?;
-            let output = codex_app_server_daemon::ensure_remote_control_ready().await?;
-            print_remote_control_start_output(&output, command.json)?;
+            anyhow::bail!(
+                "Background remote-control startup was retired. Run `codex remote-control` in the foreground."
+            );
         }
         Some(RemoteControlSubcommand::Stop) => {
             print_remote_control_progress(command.json, "Stopping remote control...")?;
@@ -143,26 +96,6 @@ pub(crate) async fn run(
         None => unreachable!("bare remote-control returned before explicit subcommand dispatch"),
     }
     Ok(())
-}
-
-async fn daemon_eligible(root_config_overrides: &CliConfigOverrides) -> anyhow::Result<bool> {
-    if !root_config_overrides.raw_overrides.is_empty()
-        || codex_login::is_workload_identity_selected()
-        || std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).is_some()
-    {
-        return Ok(false);
-    }
-
-    #[cfg(windows)]
-    if codex_app_server_daemon::is_elevated()? {
-        return Ok(false);
-    }
-
-    let Ok(config) = ConfigBuilder::default().build().await else {
-        return Ok(false);
-    };
-    Ok(config.features.enabled(Feature::DaemonAutoStart)
-        && !codex_tui::uses_wsl_drvfs(&config.codex_home))
 }
 
 fn print_remote_control_progress(json: bool, message: &str) -> anyhow::Result<()> {
@@ -356,31 +289,6 @@ async fn wait_for_foreground_remote_control_ready(
     .await
 }
 
-fn print_remote_control_start_output(
-    output: &AppServerRemoteControlReadyOutput,
-    json: bool,
-) -> anyhow::Result<()> {
-    ensure_remote_control_startable(&output.remote_control)?;
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string(&RemoteControlStartJsonOutput::daemon(output))?
-        );
-        return Ok(());
-    }
-
-    for line in remote_control_start_human_lines(
-        &output.remote_control,
-        RemoteControlHumanOutputMode::Daemon,
-    )? {
-        println!("{line}");
-    }
-    for line in daemon_app_server_human_lines(&output.daemon) {
-        println!("{line}");
-    }
-    Ok(())
-}
-
 fn print_foreground_ready_output(
     summary: &AppServerRemoteControlReadyStatus,
     json: bool,
@@ -394,8 +302,7 @@ fn print_foreground_ready_output(
         return Ok(());
     }
 
-    for line in remote_control_start_human_lines(summary, RemoteControlHumanOutputMode::Foreground)?
-    {
+    for line in remote_control_start_human_lines(summary)? {
         println!("{line}");
     }
     Ok(())
@@ -409,15 +316,12 @@ struct RemoteControlStartJsonOutput<'a> {
     server_name: &'a str,
     environment_id: Option<&'a str>,
     timed_out: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    daemon: Option<&'a AppServerRemoteControlStartOutput>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum RemoteControlModeJson {
     Foreground,
-    Daemon,
 }
 
 impl<'a> RemoteControlStartJsonOutput<'a> {
@@ -428,19 +332,6 @@ impl<'a> RemoteControlStartJsonOutput<'a> {
             server_name: &summary.server_name,
             environment_id: summary.environment_id.as_deref(),
             timed_out: summary.timed_out,
-            daemon: None,
-        }
-    }
-
-    fn daemon(output: &'a AppServerRemoteControlReadyOutput) -> Self {
-        let remote_control = &output.remote_control;
-        Self {
-            mode: RemoteControlModeJson::Daemon,
-            status: remote_control.status,
-            server_name: &remote_control.server_name,
-            environment_id: remote_control.environment_id.as_deref(),
-            timed_out: remote_control.timed_out,
-            daemon: Some(&output.daemon),
         }
     }
 }
@@ -483,48 +374,13 @@ fn ensure_remote_control_startable(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RemoteControlHumanOutputMode {
-    Foreground,
-    Daemon,
-}
-
 fn remote_control_start_human_lines(
     summary: &AppServerRemoteControlReadyStatus,
-    mode: RemoteControlHumanOutputMode,
 ) -> anyhow::Result<Vec<String>> {
-    let mut lines = vec![remote_control_start_human_message(summary)?];
-    match mode {
-        RemoteControlHumanOutputMode::Foreground => {
-            lines.push("Press Ctrl-C to stop.".to_string());
-        }
-        RemoteControlHumanOutputMode::Daemon => {}
-    }
-    Ok(lines)
-}
-
-fn daemon_app_server_human_lines(output: &AppServerRemoteControlStartOutput) -> Vec<String> {
-    let (managed_codex_path, managed_codex_version) = daemon_app_server_identity(output);
-    vec![
-        "Daemon used app-server:".to_string(),
-        format!("  path: {}", managed_codex_path.display()),
-        format!("  version: {}", managed_codex_version.unwrap_or("unknown")),
-    ]
-}
-
-fn daemon_app_server_identity(
-    output: &AppServerRemoteControlStartOutput,
-) -> (&std::path::Path, Option<&str>) {
-    match output {
-        AppServerRemoteControlStartOutput::Bootstrap(output) => (
-            &output.managed_codex_path,
-            output.managed_codex_version.as_deref(),
-        ),
-        AppServerRemoteControlStartOutput::Start(output) => (
-            &output.managed_codex_path,
-            output.managed_codex_version.as_deref(),
-        ),
-    }
+    Ok(vec![
+        remote_control_start_human_message(summary)?,
+        "Press Ctrl-C to stop.".to_string(),
+    ])
 }
 
 fn print_remote_control_stop_output(
@@ -583,7 +439,6 @@ fn remote_control_stop_human_message(output: &AppServerLifecycleOutput) -> Strin
 mod tests {
     use pretty_assertions::assert_eq;
     use serde_json::json;
-    use std::path::PathBuf;
 
     use super::*;
 
@@ -595,29 +450,6 @@ mod tests {
             server_name: "owen-mbp".to_string(),
             environment_id: Some("env_test".to_string()),
             timed_out: status == RemoteControlConnectionStatus::Connecting,
-        }
-    }
-
-    fn daemon_ready_output(
-        status: RemoteControlConnectionStatus,
-    ) -> AppServerRemoteControlReadyOutput {
-        AppServerRemoteControlReadyOutput {
-            daemon: AppServerRemoteControlStartOutput::Start(AppServerLifecycleOutput {
-                status: AppServerLifecycleStatus::Started,
-                backend: None,
-                pid: Some(42),
-                managed_codex_path: PathBuf::from("/opt/codex/bin/codex"),
-                managed_codex_version: Some("1.0.0".to_string()),
-                socket_path: PathBuf::from("/tmp/app-server-control.sock"),
-                cli_version: Some("1.0.0".to_string()),
-                app_server_version: Some("2.0.0".to_string()),
-            }),
-            remote_control: AppServerRemoteControlReadyStatus {
-                status,
-                server_name: "owen-mbp".to_string(),
-                environment_id: Some("env_test".to_string()),
-                timed_out: status == RemoteControlConnectionStatus::Connecting,
-            },
         }
     }
 
@@ -665,46 +497,17 @@ mod tests {
     }
 
     #[test]
-    fn remote_control_human_lines_include_foreground_stop_hint_only() {
+    fn remote_control_foreground_output_contract() {
         let summary = remote_control_status(RemoteControlConnectionStatus::Connected);
-
         assert_eq!(
-            remote_control_start_human_lines(&summary, RemoteControlHumanOutputMode::Foreground)
-                .expect("foreground lines"),
+            remote_control_start_human_lines(&summary).unwrap(),
             vec![
                 "This machine is available for remote control as owen-mbp.".to_string(),
                 "Press Ctrl-C to stop.".to_string(),
             ]
         );
         assert_eq!(
-            remote_control_start_human_lines(&summary, RemoteControlHumanOutputMode::Daemon)
-                .expect("daemon lines"),
-            vec!["This machine is available for remote control as owen-mbp.".to_string()]
-        );
-    }
-
-    #[test]
-    fn daemon_app_server_human_lines_include_path_and_version() {
-        assert_eq!(
-            daemon_app_server_human_lines(
-                &daemon_ready_output(RemoteControlConnectionStatus::Connected).daemon
-            ),
-            vec![
-                "Daemon used app-server:".to_string(),
-                "  path: /opt/codex/bin/codex".to_string(),
-                "  version: 1.0.0".to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn remote_control_json_output_marks_foreground_or_daemon() {
-        let foreground_summary = remote_control_status(RemoteControlConnectionStatus::Connected);
-        assert_eq!(
-            serde_json::to_value(RemoteControlStartJsonOutput::foreground(
-                &foreground_summary
-            ))
-            .expect("foreground JSON"),
+            serde_json::to_value(RemoteControlStartJsonOutput::foreground(&summary)).unwrap(),
             json!({
                 "mode": "foreground",
                 "status": "connected",
@@ -713,38 +516,12 @@ mod tests {
                 "timedOut": false,
             })
         );
-
-        let daemon_output = daemon_ready_output(RemoteControlConnectionStatus::Connected);
         assert_eq!(
-            serde_json::to_value(RemoteControlStartJsonOutput::daemon(&daemon_output))
-                .expect("daemon JSON"),
-            json!({
-                "mode": "daemon",
-                "status": "connected",
-                "serverName": "owen-mbp",
-                "environmentId": "env_test",
-                "timedOut": false,
-                "daemon": {
-                    "status": "started",
-                    "pid": 42,
-                    "managedCodexPath": "/opt/codex/bin/codex",
-                    "managedCodexVersion": "1.0.0",
-                    "socketPath": "/tmp/app-server-control.sock",
-                    "cliVersion": "1.0.0",
-                    "appServerVersion": "2.0.0",
-                },
-            })
-        );
-    }
-
-    #[test]
-    fn remote_control_daemon_json_rejects_unstartable_status() {
-        assert_eq!(
-            print_remote_control_start_output(
-                &daemon_ready_output(RemoteControlConnectionStatus::Errored),
+            print_foreground_ready_output(
+                &remote_control_status(RemoteControlConnectionStatus::Errored),
                 /*json*/ true
             )
-            .expect_err("errored daemon status should fail")
+            .expect_err("errored status should fail")
             .to_string(),
             "Remote control is enabled on owen-mbp but the connection is errored."
         );

@@ -197,23 +197,15 @@ pub(super) async fn run_main_inner(
     let workload_identity_selected = is_workload_identity_selected();
 
     let override_usage = std::mem::take(&mut cli.shared.override_usage);
-    let exclusion = |overrides: &[_]| {
-        daemon_startup::exclusion(
-            &cli,
-            overrides,
-            &launch_loader_overrides,
-            workload_identity_selected,
-            |name| std::env::var_os(name).is_some(),
-        )
-    };
-    let mut daemon_exclusion = exclusion(&cli_kv_overrides);
-    // The policy reports only the first exclusion. Check the remaining flags
-    // too, because -c can mask other reasons to select an embedded server.
-    let overrides_block_initial_discovery = daemon_exclusion.is_some()
-        && override_usage.explicit_entries() > 0
-        && cli_kv_overrides
-            .get(override_usage.explicit_entries()..)
-            .is_some_and(|remaining| exclusion(remaining).is_none());
+    // Keep the existing first-login eligibility, but never use it to discover
+    // or start a background server.
+    let daemon_exclusion = daemon_startup::exclusion(
+        &cli,
+        &cli_kv_overrides,
+        &launch_loader_overrides,
+        workload_identity_selected,
+        |name| std::env::var_os(name).is_some(),
+    );
     // Preserve first-login preflight for search even when --no-daemon or an
     // explicit executor rules out a shared server.
     let embedded_search_preflight = cli.web_search
@@ -222,7 +214,6 @@ pub(super) async fn run_main_inner(
         && loader_overrides_are_default(&launch_loader_overrides)
         && !strict_config
         && !cli.bypass_hook_trust;
-    // Only explicit launch overrides participate in daemon selection.
     if cli.auto_review {
         let mut config = cli.config_overrides.clone();
         cli.shared.take_auto_review_config_overrides(&mut config);
@@ -243,26 +234,11 @@ pub(super) async fn run_main_inner(
     }
 
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let implicit_connection = !cli.cloud.enabled && explicit_remote_endpoint.is_none();
     if let Some(hint) = override_usage.tui_migration_hint() {
         startup_recovery::remember_migration_hint(hint);
     }
-    let may_reconnect = implicit_connection && overrides_block_initial_discovery;
-    let hint_on_stderr = cli.agents_overview || !interactive;
-    let finish_migration_hint = |can_reconnect: bool| {
-        if can_reconnect
-            && override_usage.contains("log_dir")
-            && let Some(mut hint) = startup_recovery::take_migration_hint()
-        {
-            hint.push_str(" If logs stay in the old folder, restart the Codex background server.");
-            startup_recovery::remember_migration_hint(hint);
-        }
-        if hint_on_stderr {
-            startup_recovery::print_migration_hint();
-        }
-    };
-    if !cli.oss {
-        finish_migration_hint(may_reconnect);
+    if cli.agents_overview || !interactive {
+        startup_recovery::print_migration_hint();
     }
     if !interactive {
         let validation_target = app_server_target_for_launch(
@@ -360,13 +336,12 @@ pub(super) async fn run_main_inner(
         cli.terminal_resume = None;
     }
 
-    let reuse_implicit_local_daemon = daemon_exclusion.is_none();
     let initial_screen = if cli.resume_picker || cli.fork_picker || cli.agents_overview {
         startup_draft::StartupDraftInitialScreen::SessionPicker
     } else if !cli.cloud.enabled
         && !cli.oss
         && explicit_remote_endpoint.is_none()
-        && (reuse_implicit_local_daemon || embedded_search_preflight)
+        && (daemon_exclusion.is_none() || embedded_search_preflight)
         && launch_loader_overrides.packaged_defaults_path.is_none()
         && startup_preflight::should_delay_startup_composer_for_first_login(
             &codex_home,
@@ -386,13 +361,12 @@ pub(super) async fn run_main_inner(
     } else {
         startup_draft::StartupDraftSessionAction::New
     };
-    // Local-daemon discovery does not change client config precedence. Resolve explicit
-    // remote selection and the environment without opening a server connection.
+    // Resolve only explicitly requested server transport; the ordinary local TUI is embedded.
     let presentation_target = app_server_target_for_launch(
         cli.cloud.enabled,
         explicit_remote_endpoint.clone(),
         explicit_local_daemon_socket.clone(),
-        reuse_implicit_local_daemon,
+        /*can_reuse_implicit_local_daemon*/ false,
         workload_identity_selected,
         std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).as_deref(),
     )?;
@@ -443,20 +417,6 @@ pub(super) async fn run_main_inner(
             err
         }
     })?;
-    // Without a chat panel we must print before the terminal redirects stderr.
-    // Only recommend a restart if we already know the OSS provider supports a daemon.
-    if cli.oss && hint_on_stderr {
-        let provider = resolve_oss_provider(
-            cli.oss_provider.as_deref(),
-            &presentation.bootstrap_config.config_toml,
-        );
-        finish_migration_hint(
-            may_reconnect
-                && provider
-                    .as_deref()
-                    .is_some_and(daemon_startup::is_builtin_oss_provider),
-        );
-    }
     let bootstrap_auth = bootstrap_auth_config(&codex_home, &presentation.bootstrap_config)?;
     let resolution = if interactive {
         codex_cloud_config::ensure_config_server_login(
@@ -504,21 +464,7 @@ pub(super) async fn run_main_inner(
         screen,
     )?;
 
-    let default_daemon = if implicit_connection && reuse_implicit_local_daemon {
-        startup_draft
-            .run_until(maybe_probe_default_daemon_socket(&codex_home))
-            .await?
-    } else {
-        explicit_local_daemon_socket
-    };
-    let mut app_server_target = app_server_target_for_launch(
-        cli.cloud.enabled,
-        explicit_remote_endpoint,
-        default_daemon,
-        reuse_implicit_local_daemon,
-        workload_identity_selected,
-        std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).as_deref(),
-    )?;
+    let app_server_target = presentation_target;
     let cloud_preview_available = app_server_target.uses_embedded_network_policy();
     let remote_cwd_override = cli
         .cwd
@@ -529,8 +475,7 @@ pub(super) async fn run_main_inner(
         arg0_paths.codex_self_exe.clone(),
         arg0_paths.codex_linux_sandbox_exe.clone(),
     )?;
-    // The pre-paint bootstrap used these same local/remote config inputs. Reuse it here;
-    // implicit daemon discovery above changes transport, not the client configuration cwd.
+    // The pre-paint bootstrap used these same local/remote config inputs.
     let screen_reader_result = if !loader_overrides.ignore_user_config {
         startup_draft
             .run_until(screen_reader::initialize(
@@ -614,20 +559,6 @@ pub(super) async fn run_main_inner(
     } else {
         None
     };
-
-    // A custom OSS provider can come from the CLI or the merged config. Its auth
-    // settings are launch-specific, so keep it on the embedded startup path.
-    let custom_oss_provider = model_provider_override
-        .as_deref()
-        .is_some_and(|provider| !daemon_startup::is_builtin_oss_provider(provider));
-    let overrides_block_discovery = may_reconnect && !custom_oss_provider;
-    if cli.oss && !hint_on_stderr {
-        finish_migration_hint(overrides_block_discovery);
-    }
-    if implicit_connection && daemon_exclusion.is_none() && custom_oss_provider {
-        daemon_exclusion = Some(daemon_startup::CUSTOM_OSS_PROVIDER_EXCLUSION);
-        app_server_target = AppServerTarget::Embedded;
-    }
 
     // Pass the --oss provider to the embedded app-server so catalog reloads keep
     // the launch choice after workspace requirements are removed.
@@ -733,124 +664,23 @@ pub(super) async fn run_main_inner(
     } else {
         None
     };
-    let auto_start_daemon = cfg!(any(unix, windows))
-        && (cli.agents_overview || config.features.enabled(Feature::DaemonAutoStart))
-        && implicit_connection
-        && !cli.no_daemon
-        && !app_server_target.uses_remote_workspace();
-    let wizard_possible = auto_start_daemon
-        && (daemon_exclusion.is_none() || overrides_block_discovery)
-        && [Feature::GcpSetupWizard, Feature::GatewaySetupWizard]
-            .into_iter()
-            .any(|feature| {
-                should_show_provider_setup_wizard(
-                    LoginStatus::NotAuthenticated,
-                    config.model_provider.requires_openai_auth,
-                    &config,
-                    &AppServerTarget::Embedded,
-                    feature,
-                )
-            });
-    let eligibility = DaemonEligibility {
-        excluded: daemon_exclusion.is_some(),
-        overrides_block_discovery,
-        overrides_may_block_auto_start: auto_start_daemon
-            && overrides_block_discovery
-            && !daemon_startup::uses_wsl_drvfs(&config.codex_home),
-        wizard_possible,
-    };
-    if eligibility.needs_wizard_auth()
-        && startup_draft
-            .run_until(
-                config
-                    .auth_config()
-                    .load_auth(/*enable_codex_api_key_env*/ false),
-            )
-            .await?
-            .ok()
-            .flatten()
-            .is_none()
+    // Preserve compatibility validation for an explicitly selected local server.
+    // Never restart it or silently fall back to a different execution authority.
+    if let Some(warning) = startup_draft
+        .run_until(daemon_startup::compatibility_warning(
+            &app_server_target,
+            &config,
+            &cli_kv_overrides,
+        ))
+        .await?
+        .map_err(std::io::Error::other)?
     {
-        // These wizards use credentials from the launch environment and rebuild the
-        // embedded server with the selected provider after onboarding.
-        daemon_exclusion = Some(if config.features.enabled(Feature::GcpSetupWizard) {
-            "GCP sign-in"
-        } else {
-            daemon_startup::GATEWAY_SIGN_IN_EXCLUSION
-        });
-        app_server_target = AppServerTarget::Embedded;
-    }
-    if auto_start_daemon
-        && daemon_exclusion.is_none()
-        && matches!(&app_server_target, AppServerTarget::Embedded)
-        && daemon_startup::uses_wsl_drvfs(&codex_home)
-    {
-        daemon_exclusion = Some(daemon_startup::WSL_DRVFS_EXCLUSION);
-    }
-    let mut managed_daemon = false;
-    if auto_start_daemon && daemon_exclusion.is_none() {
-        let output = startup_draft
-            .run_until(async {
-                // Daemon startup needs no terminal input. Keep the composer visible and
-                // responsive while it checks the running server or prepares an installation.
-                // Preserve saved daemon settings until any mismatch is confirmed in recovery.
-                let result =
-                    codex_app_server_daemon::start_with_features_classified(&Default::default())
-                        .await;
-                daemon_telemetry::record_start(&config, &result).await;
-                match result.map_err(|err| err.error) {
-                    Ok(output) => Ok(Some(output)),
-                    #[cfg(windows)]
-                    Err(err) if err.is::<codex_app_server_daemon::DetachedLaunchRestricted>() => {
-                        Ok(None)
-                    }
-                    Err(err) => Err(std::io::Error::other(format!(
-                        "{err:#}\n{}",
-                        daemon_startup::FAILURE_HINT
-                    ))),
-                }
-            })
-            .await??;
-        if let Some(output) = output {
-            managed_daemon = output.backend.is_some();
-            app_server_target = AppServerTarget::LocalDaemon {
-                endpoint: RemoteAppServerEndpoint::UnixSocket {
-                    socket_path: AbsolutePathBuf::from_absolute_path_checked(output.socket_path)?,
-                },
-                allow_embedded_fallback: false,
-            };
-        } else {
-            app_server_target = AppServerTarget::Embedded;
-            daemon_exclusion = Some("this Windows launcher");
-        }
-    }
-    let compatibility_warning = daemon_recovery::check(
-        &mut startup_draft,
-        &app_server_target,
-        &config,
-        &cli_kv_overrides,
-        managed_daemon,
-    )
-    .await?;
-    if compatibility_warning.is_some() {
-        app_server_target = AppServerTarget::Embedded;
-        daemon_exclusion = Some("daemon feature settings");
+        return Err(std::io::Error::other(warning));
     }
     if app_server_target.uses_embedded_network_policy() {
         embedded_network_policy.activate(&mut config);
     }
-    let daemon_startup_warning = elevated_warning
-        .map(str::to_string)
-        .or(compatibility_warning)
-        .or_else(|| {
-            daemon_exclusion
-            .filter(|_| auto_start_daemon)
-            .map(|reason| {
-                format!(
-                    "Running without the shared background server: {reason} requires embedded mode."
-                )
-            })
-        });
+    let daemon_startup_warning = elevated_warning.map(str::to_string);
     #[cfg(target_os = "macos")]
     let local_runtime_paths = local_runtime_paths.with_allowed_symlinked_codex_home(
         codex_config::allowed_symlinked_codex_home(&config.config_layer_stack, &config.codex_home),
@@ -922,9 +752,8 @@ pub(super) async fn run_main_inner(
         _ if elevated_warning.is_some() => "elevated_windows",
         (_, Some("--no-daemon")) => "explicit_no_daemon",
         (_, Some(_)) => "incompatible_option",
-        _ if auto_start_daemon => "auto_start",
-        (AppServerTarget::LocalDaemon { .. }, _) => "existing_daemon",
-        (AppServerTarget::Embedded, None) => "auto_start_disabled",
+        (AppServerTarget::LocalDaemon { .. }, _) => "explicit_local_server",
+        (AppServerTarget::Embedded, None) => "embedded_default",
     };
     let daemon_settings = if metrics.is_some() {
         codex_app_server_daemon::telemetry::settings_tags(&config.codex_home)
@@ -937,14 +766,7 @@ pub(super) async fn run_main_inner(
     launch_tags.extend(terminal_size_tags);
     launch_tags.extend([
         ("daemon_selection_reason", selection_reason),
-        (
-            "daemon_auto_start",
-            if config.features.enabled(Feature::DaemonAutoStart) {
-                "enabled"
-            } else {
-                "disabled"
-            },
-        ),
+        ("daemon_auto_start", "disabled"),
     ]);
     let selected_local_daemon = matches!(app_server_target, AppServerTarget::LocalDaemon { .. });
     let command = match session_action {
@@ -966,41 +788,24 @@ pub(super) async fn run_main_inner(
             ("multiplexer", multiplexer),
         ]);
         let _ = metrics.counter("codex.tui.start", /*inc*/ 1, &launch_tags);
-        override_usage.record(
-            analytics_enabled,
-            command,
-            eligibility.override_label(app_server_mode),
-            |name, tags| {
-                let _ = metrics.counter(name, /*inc*/ 1, tags);
-            },
-        );
+        override_usage.record(analytics_enabled, command, "none", |name, tags| {
+            let _ = metrics.counter(name, /*inc*/ 1, tags);
+        });
         if app_server_mode == "in_process" {
             let reason = match daemon_exclusion {
                 _ if elevated_warning.is_some() => "windows_elevated",
                 Some("--no-daemon") => "explicit_no_daemon",
                 Some("--profile") => "profile",
-                Some(
-                    daemon_startup::OSS_ENDPOINT_EXCLUSION
-                    | daemon_startup::CUSTOM_OSS_PROVIDER_EXCLUSION,
-                ) => "oss",
+                Some(daemon_startup::OSS_ENDPOINT_EXCLUSION) => "oss",
                 Some("--strict-config") => "strict_config",
                 Some("--dangerously-bypass-hook-trust") => "bypass_hook_trust",
                 Some("workload identity") => "workload_identity",
                 Some("executor selection (CODEX_EXEC_SERVER_URL)") => "exec_server_url",
                 Some("custom configuration loader") => "custom_config_loader",
                 Some(daemon_startup::CONFIG_OVERRIDE_EXCLUSION) => "config_override",
-                Some("GCP sign-in") => "gcp_sign_in",
-                Some(daemon_startup::GATEWAY_SIGN_IN_EXCLUSION) => "gateway_sign_in",
-                Some(daemon_startup::WSL_DRVFS_EXCLUSION) => "wsl_drvfs",
-                Some("this Windows launcher") => {
-                    codex_app_server_daemon::telemetry::WINDOWS_DETACH_RESTRICTED
-                }
-                Some("daemon feature settings") => "daemon_compatibility",
-                None if selection_reason == "auto_start_disabled" => {
-                    "auto_start_disabled_no_daemon"
-                }
+                None if selection_reason == "embedded_default" => "embedded_default",
                 None if selected_local_daemon => "daemon_connection_failed",
-                None if selection_reason == "agents" => "agents_no_daemon_discovered",
+                None if selection_reason == "agents" => "agents_embedded",
                 Some(_) | None => "unclassified",
             };
             let _ = metrics.counter(
@@ -1164,7 +969,7 @@ pub(super) async fn run_main_inner(
         cloud_preview_available,
         managed_worktree.clone(),
         daemon_startup_warning,
-        managed_daemon,
+        /*managed_daemon*/ false,
         launch_telemetry,
         startup_draft,
     ))
@@ -1173,26 +978,6 @@ pub(super) async fn run_main_inner(
 
     if let Some(worktree) = managed_worktree.as_ref() {
         worktree.report_startup_failure();
-    }
-
-    // The TUI owns this request's consent. The child is silent; installation remains unconfirmed.
-    if let Ok(exit) = &app_result
-        && let Some(UpdateAction::Daemon(source)) = exit.update_action
-        && let Some(metrics) = otel.as_ref().and_then(codex_otel::OtelProvider::metrics)
-    {
-        let mut tags = daemon_settings.to_vec();
-        tags.extend([
-            ("initiation_source", "tui_handoff"),
-            (
-                "update_target",
-                match source {
-                    DaemonUpdateSource::PublicStable => "public_stable",
-                    DaemonUpdateSource::ThisCli => "this_cli",
-                },
-            ),
-            ("outcome", "handoff_requested"),
-        ]);
-        let _ = metrics.counter("codex.daemon.update", /*inc*/ 1, &tags);
     }
 
     if let Some(otel) = otel
@@ -1204,29 +989,4 @@ pub(super) async fn run_main_inner(
     }
 
     app_result
-}
-
-struct DaemonEligibility {
-    excluded: bool,
-    overrides_block_discovery: bool,
-    overrides_may_block_auto_start: bool,
-    wizard_possible: bool,
-}
-
-impl DaemonEligibility {
-    fn needs_wizard_auth(&self) -> bool {
-        self.wizard_possible && !self.excluded
-    }
-
-    fn override_label(&self, mode: &str) -> &'static str {
-        if mode != "in_process" || !self.overrides_block_discovery {
-            "none"
-        } else if !self.overrides_may_block_auto_start {
-            "discovery_only"
-        } else if self.wizard_possible {
-            "auto_start_unknown"
-        } else {
-            "auto_start"
-        }
-    }
 }
