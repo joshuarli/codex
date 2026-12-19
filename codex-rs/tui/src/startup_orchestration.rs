@@ -417,20 +417,6 @@ pub(super) async fn run_main_inner(
             err
         }
     })?;
-    // Without a chat panel we must print before the terminal redirects stderr.
-    // Only recommend a restart if we already know the OSS provider supports a daemon.
-    if cli.oss && hint_on_stderr {
-        let provider = resolve_oss_provider(
-            cli.oss_provider.as_deref(),
-            &presentation.bootstrap_config.config_toml,
-        );
-        finish_migration_hint(
-            may_reconnect
-                && provider
-                    .as_deref()
-                    .is_some_and(daemon_startup::is_builtin_oss_provider),
-        );
-    }
     let bootstrap_auth = bootstrap_auth_config(&codex_home, &presentation.bootstrap_config)?;
     let resolution = if interactive {
         codex_cloud_config::ensure_config_server_login(
