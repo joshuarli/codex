@@ -4,6 +4,9 @@
 // user-visible output must go through the appropriate abstraction (e.g.,
 // the TUI or the tracing stack).
 #![deny(clippy::print_stdout, clippy::print_stderr)]
+// The pinned release nightly overflows the default limit of 128 while proving
+// `Send` for the boxed turn future in `tasks/regular.rs` (E0275).
+#![recursion_limit = "256"]
 
 mod apply_patch;
 mod apps;
