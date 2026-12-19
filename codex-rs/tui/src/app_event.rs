@@ -381,10 +381,6 @@ pub(crate) enum AppEvent {
         backend_id: crate::backend_id::BackendId,
         result: crate::app::remote_control::Outcome,
     },
-    ConfirmDaemonRestart,
-    RunDaemonRestart,
-    ConfirmDaemonUpdate(crate::update_action::DaemonUpdateSource),
-    RunDaemonUpdate(crate::update_action::DaemonUpdateSource),
     ReviewMisalignment(Arc<crate::chatwidget::MisalignmentReview>),
     ContinueMisalignment(Arc<crate::chatwidget::MisalignmentReview>),
     CloseMisalignmentReview,
@@ -899,9 +895,6 @@ pub(crate) enum AppEvent {
 
     /// Open the resume picker inside the running TUI session.
     OpenResumePicker,
-
-    /// Open the Claude Code migration picker inside the running TUI session.
-    OpenExternalAgentConfigMigration,
 
     /// Resume a thread by UUID or thread name inside the running TUI session.
     ResumeSessionByIdOrName(String),

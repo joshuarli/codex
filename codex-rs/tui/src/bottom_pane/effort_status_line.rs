@@ -29,7 +29,7 @@ use crate::terminal_palette::best_color;
 use crate::terminal_palette::default_bg;
 use crate::terminal_palette::default_fg;
 
-use super::effort_ignition::EffortTier;
+use super::effort_prompt::EffortTier;
 
 const SCROLL_OUT: Duration = Duration::from_millis(620);
 const LABEL_ASSEMBLE: Duration = Duration::from_millis(700);

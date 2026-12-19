@@ -1,10 +1,5 @@
-//! Local daemon launch policy. Explicit embedded launches never discover or start a daemon;
-//! optional attachment may fall back to embedded mode, while automatic launches
-//! require a compatible shared server and a successful connection, except when
-//! the Windows launcher forbids detaching a missing server. Elevated local
-//! Windows sessions use explicit embedded behavior before discovery or startup.
-//! Explicit feature overrides are compared with the daemon's reported
-//! configuration; removed features are inert, and unreported features are assumed disabled.
+//! Compatibility checks for explicitly selected legacy local servers and guarded commands.
+//! An ordinary TUI launch uses the embedded server; it never discovers or starts one.
 
 use super::*;
 use crate::app_server_session::is_method_not_found;
@@ -17,10 +12,7 @@ use std::collections::BTreeMap;
 pub(super) const FAILURE_HINT: &str = "To work without the background server, rerun the same command with --no-daemon (including resume or fork and its arguments).";
 pub(super) const CONFIG_OVERRIDE_EXCLUSION: &str =
     "a command-line configuration override (-c, --enable, or --disable)";
-pub(super) const WSL_DRVFS_EXCLUSION: &str = "a Windows-mounted WSL CODEX_HOME (DrvFS/9p)";
 pub(super) const OSS_ENDPOINT_EXCLUSION: &str = "--oss with CODEX_OSS_BASE_URL or CODEX_OSS_PORT";
-pub(super) const CUSTOM_OSS_PROVIDER_EXCLUSION: &str = "--oss with a custom provider";
-pub(super) const GATEWAY_SIGN_IN_EXCLUSION: &str = "custom provider or gateway sign-in";
 
 pub(super) fn is_builtin_oss_provider(provider: &str) -> bool {
     matches!(
@@ -30,39 +22,9 @@ pub(super) fn is_builtin_oss_provider(provider: &str) -> bool {
     )
 }
 
-/// Returns whether `codex_home` is on a Windows-mounted WSL filesystem.
-pub fn uses_wsl_drvfs(codex_home: &std::path::Path) -> bool {
-    // The managed daemon writes an executable and Unix-style state beneath CODEX_HOME.
-    // DrvFS does not reliably support the required permission semantics, so starting it
-    // there can fail before the TUI opens.
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::AsRawFd;
-
-        if !codex_utils_path::is_wsl() && std::env::var_os("WSL_INTEROP").is_none() {
-            return false;
-        }
-        let Some(directory) = codex_home
-            .ancestors()
-            .find_map(|path| std::fs::File::open(path).ok())
-        else {
-            return false;
-        };
-        let mut stats = std::mem::MaybeUninit::<libc::statfs>::uninit();
-        if unsafe { libc::fstatfs(directory.as_raw_fd(), stats.as_mut_ptr()) } != 0 {
-            return false;
-        }
-        unsafe { stats.assume_init() }.f_type == 0x0102_1997
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = codex_home;
-        false
-    }
-}
-
 #[cfg(any(windows, test))]
-pub(super) const ELEVATED_LAUNCH_WARNING: &str = "Running as administrator: shared background server disabled. To enable it, restart Codex in a terminal without administrator permissions.";
+pub(super) const ELEVATED_LAUNCH_WARNING: &str =
+    "Running as administrator: shared background server disabled.";
 
 #[derive(Debug, thiserror::Error)]
 #[error("Cannot use the shared background server: {reason}.\n{FAILURE_HINT}")]

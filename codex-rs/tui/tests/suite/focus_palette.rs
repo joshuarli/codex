@@ -684,7 +684,7 @@ impl PtyCodex {
         self.parser.screen().contents()
     }
 
-    fn wait_for_exit(&mut self, deadline: Instant) -> Result<std::process::ExitStatus> {
+    pub(super) fn wait_for_exit(&mut self, deadline: Instant) -> Result<std::process::ExitStatus> {
         while Instant::now() < deadline {
             self.read_output(Duration::from_millis(/*millis*/ 50))?;
             self.answer_startup_queries()?;
@@ -893,8 +893,12 @@ wire_api = "responses"
 }
 
 #[test]
-fn no_daemon_skips_startup_and_discovery() -> Result<()> {
-    for running in [false, true] {
+fn embedded_default_skips_startup_and_discovery_even_when_legacy_opted_in() -> Result<()> {
+    for (running, flags) in [
+        (false, &[][..]),
+        (true, &[][..]),
+        (true, &["--no-daemon"][..]),
+    ] {
         let workspace = tempfile::tempdir()?;
         let home = tempfile::tempdir()?;
         write_test_config_with_bundled_models(home.path(), workspace.path())?;
@@ -904,7 +908,7 @@ fn no_daemon_skips_startup_and_discovery() -> Result<()> {
             config,
             contents.replace(
                 "features.daemon_auto_start = false\n",
-                "tui.status_line = ['thread-id', 'run-state']\n",
+                "features.daemon_auto_start = true\ntui.status_line = ['thread-id', 'run-state']\n",
             ),
         )?;
         let socket_path = codex_app_server_client::app_server_control_socket_path(home.path())?;
@@ -916,7 +920,7 @@ fn no_daemon_skips_startup_and_discovery() -> Result<()> {
         } else {
             None
         };
-        let mut terminal = PtyCodex::start(workspace.path(), home, &["--no-daemon"])?;
+        let mut terminal = PtyCodex::start(workspace.path(), home, flags)?;
         terminal.wait_for_startup()?;
         // Wait for the thread ID beside Ready so attachment cannot dismiss /status.
         terminal.wait_for_screen(" · Ready")?;
@@ -968,56 +972,28 @@ fn resume_shows_loading_until_connection_fails() -> Result<()> {
 }
 
 #[test]
-fn auto_daemon_start_failure_exits_with_manual_fallback_hint() -> Result<()> {
+fn embedded_default_ignores_an_incomplete_legacy_daemon_package() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;
-    write_test_config(home.path(), workspace.path())?;
+    write_test_config_with_bundled_models(home.path(), workspace.path())?;
     let config = home.path().join("config.toml");
     let contents = std::fs::read_to_string(&config)?;
     std::fs::write(
         config,
-        contents.replace("features.daemon_auto_start = false\n", ""),
+        contents.replace(
+            "features.daemon_auto_start = false\n",
+            "features.daemon_auto_start = true\n",
+        ),
     )?;
-    // An incomplete selected package must fail without installing a replacement.
     std::fs::create_dir_all(home.path().join("packages/app-server-daemon/current"))?;
-    let mut terminal = PtyCodex::start(
-        workspace.path(),
-        home,
-        &[
-            "--not-so-yolo",
-            "-c",
-            "features.api_key_model_discovery=true",
-            "-c",
-            "suppress_unstable_features_warning=true",
-        ],
-    )?;
-    let deadline = Instant::now() + STARTUP_TIMEOUT;
-    while Instant::now() < deadline {
-        terminal.read_output(Duration::from_millis(/*millis*/ 50))?;
-        terminal.answer_startup_queries()?;
-        if let Some(status) = terminal.child.try_wait()? {
-            ensure!(!status.success());
-            let output = String::from_utf8_lossy(&terminal.output);
-            let failure = &output[output.find("Error:").context("missing fatal error")?..];
-            let failure = codex_ansi_escape::ansi_escape(failure)
-                .to_string()
-                .replace(
-                    terminal
-                        ._codex_home
-                        .path()
-                        .canonicalize()?
-                        .to_string_lossy()
-                        .as_ref(),
-                    "[CODEX_HOME]",
-                )
-                .replace(
-                    terminal._codex_home.path().to_string_lossy().as_ref(),
-                    "[CODEX_HOME]",
-                )
-                .replace('\r', "");
-            insta::assert_snapshot!("daemon_auto_start_failure", failure.trim());
-            return Ok(());
-        }
-    }
-    bail!("auto-start did not fail: {}", terminal.screen_contents())
+    let mut terminal = PtyCodex::start(workspace.path(), home, &[])?;
+    terminal.wait_for_startup()?;
+    ensure!(
+        !terminal
+            ._codex_home
+            .path()
+            .join("app-server-daemon")
+            .exists()
+    );
+    Ok(())
 }

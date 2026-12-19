@@ -8742,7 +8742,6 @@ async fn underfilled_scrollback_fetches_older_pages_without_opening_the_transcri
             &started.session,
             /*is_first_event*/ false,
             Some("This is a test announcement".to_string()),
-            /*auth_plan*/ None,
         )),
     );
     app.bind_test_backend(app_server.backend_id());

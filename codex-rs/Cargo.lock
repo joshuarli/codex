@@ -150,9 +150,9 @@ dependencies = [
 
 [[package]]
 name = "allocative"
-version = "0.3.6"
+version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8cf9afc79c83d514444b55df3935d317da54b1ce3b17a133c646889cc260de8"
+checksum = "6fffa22cfabc0cec55c8eef8e950504374bf61872681e8f82fc35227c426605f"
 dependencies = [
  "allocative_derive",
  "bumpalo",
@@ -2188,7 +2188,6 @@ dependencies = [
  "codex-diagnostics",
  "codex-exec-server",
  "codex-extension-api",
- "codex-external-agent-migration",
  "codex-features",
  "codex-feedback",
  "codex-file-search",
@@ -3656,37 +3655,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "codex-external-agent-migration"
-version = "0.0.0"
-dependencies = [
- "chrono",
- "codex-analytics",
- "codex-app-server-protocol",
- "codex-config",
- "codex-core",
- "codex-core-plugins",
- "codex-hooks",
- "codex-login",
- "codex-memories-write",
- "codex-otel",
- "codex-plugin",
- "codex-protocol",
- "codex-rollout",
- "codex-thread-store",
- "codex-utils-output-truncation",
- "linkify",
- "pretty_assertions",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "toml 0.9.11+spec-1.1.0",
- "tracing",
-]
-
-[[package]]
 name = "codex-features"
 version = "0.0.0"
 dependencies = [
@@ -3733,15 +3701,12 @@ name = "codex-file-search"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "clap",
  "crossbeam-channel",
  "ignore",
  "nucleo",
  "pretty_assertions",
  "serde",
- "serde_json",
  "tempfile",
- "tokio",
  "unicode-segmentation",
 ]
 
@@ -5431,17 +5396,6 @@ name = "codex-thread-context-ids-test-support"
 version = "0.0.0"
 dependencies = [
  "codex-thread-context-ids",
-]
-
-[[package]]
-name = "codex-thread-manager-sample"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "clap",
- "codex-core-api",
- "serde_json",
- "tracing",
 ]
 
 [[package]]
@@ -10833,15 +10787,6 @@ name = "link-section"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4d1e908a416d6e9f725743b84a36feea40c4c131e805fbc26d61f9f451f36080"
-
-[[package]]
-name = "linkify"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92f9ae2f3d31697697311f016320fe984127e636b45cf5eb5c175b7eb103dadb"
-dependencies = [
- "memchr",
-]
 
 [[package]]
 name = "linktime-proc-macro"

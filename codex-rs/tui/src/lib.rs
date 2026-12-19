@@ -80,7 +80,6 @@ use codex_utils_oss::get_default_model_for_oss_provider;
 use color_eyre::eyre::WrapErr;
 use crossterm::SynchronizedUpdate;
 use cwd_prompt::CwdPromptAction;
-pub use daemon_startup::uses_wsl_drvfs;
 pub use session_archive_commands::DeleteConfirmation;
 pub use session_archive_commands::SessionArchiveAction;
 pub use session_archive_commands::SessionArchiveCommandOptions;
@@ -160,7 +159,6 @@ mod dynamic_tools_mcp;
 mod empty_state_animation;
 mod exec_cell;
 mod exec_command;
-mod external_agent_config_migration;
 mod external_editor;
 mod file_search;
 mod get_git_diff;
@@ -199,8 +197,6 @@ mod motion;
 mod multi_agents;
 mod named_session_lookup;
 mod notifications;
-#[cfg(any(not(debug_assertions), test))]
-mod npm_registry;
 pub(crate) mod onboarding;
 mod open_in_codex;
 mod oss_selection;
@@ -278,11 +274,7 @@ pub use update_action::UpdateAction;
 #[cfg(not(debug_assertions))]
 pub use update_action::get_update_action;
 mod gateway_organization_notice;
-mod update_prompt;
 mod update_versions;
-mod updates;
-#[cfg(any(not(debug_assertions), test))]
-mod updates_cache;
 mod user_prompt;
 mod version;
 mod vim_search;
@@ -1290,8 +1282,6 @@ async fn run_ratatui_app(
     let workload_identity_selected = is_workload_identity_selected();
     color_eyre::install()?;
 
-    tooltips::announcement::prewarm(initial_config.http_client_factory());
-
     // Forward panic reports through tracing so they appear in the UI status
     // line, but do not swallow the default/color-eyre panic handler.
     // Chain to the previous hook so users still get a rich panic report
@@ -1303,27 +1293,6 @@ async fn run_ratatui_app(
         prev_hook(info);
     }));
     let (mut tui, mut terminal_restore_guard, mut startup_draft) = startup_draft.into_parts();
-
-    #[cfg(not(debug_assertions))]
-    {
-        use crate::update_prompt::UpdatePromptOutcome;
-
-        let skip_update_prompt = cli.prompt.as_ref().is_some_and(|prompt| !prompt.is_empty());
-        if !skip_update_prompt {
-            startup_draft.flush_pending_events(&mut tui).await?;
-            match update_prompt::run_update_prompt_if_needed(&mut tui, &initial_config).await? {
-                UpdatePromptOutcome::Continue => {}
-                UpdatePromptOutcome::RunUpdate(action) => {
-                    terminal_restore_guard.restore()?;
-                    launch_telemetry.record("update_requested");
-                    return Ok(AppExitInfo {
-                        update_action: Some(action),
-                        ..Default::default()
-                    });
-                }
-            }
-        }
-    }
 
     // A picker can reload configuration in the selected thread's cwd. Keep
     // the launch server's storage location even when relative paths resolve
@@ -2490,7 +2459,6 @@ async fn run_ratatui_app(
 
     // Keep the large event-loop future out of the enclosing startup futures so session
     // transitions have enough stack headroom to rebuild configuration and the chat widget.
-    let mut daemon_update_task = None;
     let app_result = boxed_future!(App::run(
         &mut tui,
         initial_backends,
@@ -2518,7 +2486,6 @@ async fn run_ratatui_app(
         startup_hooks_browser,
         daemon_startup_warning,
         managed_daemon,
-        &mut daemon_update_task,
         startup_draft,
         managed_worktree,
         daemon_cli_executable,
@@ -2526,10 +2493,6 @@ async fn run_ratatui_app(
     .await;
 
     terminal_restore_guard.restore_silently();
-    // Finish any in-flight updater launch with terminal input already restored.
-    if let Some(task) = daemon_update_task {
-        let _ = task.await;
-    }
     codex_statsig::StatsigRuntime::finish(statsig).await;
     // ignore error when collecting usage – report underlying error instead
     app_result
@@ -2798,7 +2761,6 @@ fn should_show_provider_setup_wizard(
             .is_login_method_allowed(ForcedLoginMethod::Api)
 }
 
-mod daemon_recovery;
 mod daemon_startup;
 mod daemon_telemetry;
 

@@ -18,30 +18,7 @@ impl App {
             self.verify_managed_daemon().await;
         }
         match event {
-            AppEvent::OpenDaemonMenu => {
-                let policy_error = if self.daemon_cli_executable.is_some()
-                    && !matches!(self.app_server_target, AppServerTarget::Remote { .. } | AppServerTarget::Cloud)
-                {
-                    codex_app_server_daemon::ensure_updates_allowed().await.err().map(|error| error.to_string())
-                } else {
-                    None
-                };
-                self.open_daemon_menu(policy_error.as_deref());
-            }
-            AppEvent::ConfirmDaemonUpdate(source) => {
-                match codex_app_server_daemon::ensure_updates_allowed().await {
-                    Ok(()) => self.confirm_daemon_update(source),
-                    Err(error) => self.chat_widget.add_error_message(error.to_string()),
-                }
-            }
-            AppEvent::RunDaemonUpdate(source) => {
-                if let Err(error) = codex_app_server_daemon::ensure_updates_allowed().await {
-                    self.chat_widget.add_error_message(error.to_string());
-                    return Ok(AppRunControl::Continue);
-                }
-                self.pending_update_action = Some(UpdateAction::Daemon(source));
-                return Ok(self.handle_exit_mode(app_server, ExitMode::Immediate).await);
-            }
+            AppEvent::OpenDaemonMenu => self.open_daemon_menu(),
             AppEvent::UserVerificationApproved { prompt_cancelled, thread_id, server_name, request_id } => {
                 if !prompt_cancelled.is_cancelled() {
                     Box::pin(self.start_user_verification(app_server, thread_id, server_name, request_id, prompt_cancelled)).await?;
@@ -180,41 +157,6 @@ impl App {
             }
             AppEvent::ImplementPlanInFreshSession { plan } => {
                 crate::boxed_future!(self.implement_plan_in_fresh_session(tui, app_server, plan)).await?;
-            }
-            AppEvent::OpenExternalAgentConfigMigration => {
-                let cwd = if self.chat_widget.thread_id().is_some()
-                    || !app_server.uses_remote_workspace()
-                {
-                    Some(self.chat_widget.config_ref().cwd.to_path_buf())
-                } else {
-                    app_server.remote_cwd_override().map(Path::to_path_buf)
-                };
-                match crate::external_agent_config_migration::flow::handle_external_agent_config_migration_prompt(
-                    tui,
-                    app_server,
-                    cwd.as_deref(),
-                )
-                .await
-                {
-                    Ok(ExternalAgentConfigMigrationFlowOutcome::Started(lines)) => {
-                        self.chat_widget.add_plain_history_lines(lines);
-                    }
-                    Ok(ExternalAgentConfigMigrationFlowOutcome::NoItems) => {
-                        self.chat_widget.add_info_message(
-                            crate::external_agent_config_migration::flow::EXTERNAL_AGENT_CONFIG_MIGRATION_NO_ITEMS_MESSAGE
-                                .to_string(),
-                            /*hint*/ None,
-                        );
-                    }
-                    Ok(ExternalAgentConfigMigrationFlowOutcome::Cancelled) => {}
-                    Ok(ExternalAgentConfigMigrationFlowOutcome::TerminalError(err)) => {
-                        return Err(err.into());
-                    }
-                    Err(error_message) => {
-                        self.chat_widget.add_error_message(error_message);
-                    }
-                }
-                tui.frame_requester().schedule_frame();
             }
             AppEvent::ResumeUnarchivedThread(thread_id) => {
                 if self.current_displayed_thread_id() == Some(thread_id)

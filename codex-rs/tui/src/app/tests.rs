@@ -8957,7 +8957,6 @@ async fn render_clear_ui_header_after_long_transcript_for_snapshot() -> String {
             &session,
             is_first,
             /*tooltip_override*/ None,
-            /*auth_plan*/ None,
         )) as Arc<dyn HistoryCell>
     };
 
@@ -9204,7 +9203,6 @@ async fn make_test_app() -> Box<App> {
         },
         daemon_cli_executable: None,
         pending_update_action: None,
-        daemon_restart: None,
         remote_control_pending: false,
         pending_shutdown_exit_thread_id: None,
         windows_sandbox: WindowsSandboxState::default(),
@@ -9317,7 +9315,6 @@ pub(super) async fn make_test_app_with_channels() -> (
             },
             daemon_cli_executable: None,
             pending_update_action: None,
-            daemon_restart: None,
             remote_control_pending: false,
             pending_shutdown_exit_thread_id: None,
             windows_sandbox: WindowsSandboxState::default(),
@@ -10975,7 +10972,6 @@ async fn backtrack_selection_preserves_selected_prompt_and_requests_branch() {
             &session,
             is_first,
             /*tooltip_override*/ None,
-            /*auth_plan*/ None,
         )) as Arc<dyn HistoryCell>
     };
 

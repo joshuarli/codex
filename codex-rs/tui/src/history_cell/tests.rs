@@ -14,7 +14,6 @@ use codex_app_server_protocol::AskForApproval;
 use codex_otel::RuntimeMetricTotals;
 use codex_otel::RuntimeMetricsSummary;
 use codex_protocol::ThreadId;
-use codex_protocol::account::PlanType;
 use codex_protocol::error::UnexpectedResponseError;
 use codex_protocol::parse_command::ParsedCommand;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -713,7 +712,6 @@ async fn session_info_availability_nux_tooltip_snapshot() {
         &session_configured_event("gpt-5"),
         /*is_first_event*/ false,
         Some("Model just became available".to_string()),
-        Some(PlanType::Free),
     );
 
     let rendered = render_transcript(&cell).join("\n");
@@ -734,7 +732,6 @@ async fn session_info_preserves_styled_tooltip_links() {
             "Use **/copy** or `ctrl+y`; visit the [Codex community forum](https://example.com)."
                 .to_string(),
         ),
-        Some(PlanType::Free),
     );
 
     let lines = cell.transcript_hyperlink_lines(/*width*/ 30);
@@ -786,7 +783,6 @@ async fn session_info_first_event_only_commits_the_header() {
             &session_configured_event("gpt-5"),
             /*is_first_event*/ true,
             Some("Model just became available".to_string()),
-            Some(PlanType::Free),
         );
 
         let rendered = render_transcript(&cell).join("\n");
@@ -809,7 +805,6 @@ async fn session_info_hides_tooltips_when_disabled() {
         &session_configured_event("gpt-5"),
         /*is_first_event*/ false,
         Some("Model just became available".to_string()),
-        Some(PlanType::Free),
     );
 
     let rendered = render_transcript(&cell).join("\n");
@@ -1229,33 +1224,6 @@ fn web_search_history_cell_snapshot() {
         },
     );
     let rendered = render_lines(&cell.display_lines(/*width*/ 64)).join("\n");
-
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn standalone_unix_update_available_history_cell_snapshot() {
-    let cell =
-        UpdateAvailableHistoryCell::new("9.9.9".to_string(), Some(UpdateAction::StandaloneUnix));
-    let rendered = render_lines(&cell.display_lines(/*width*/ 110)).join("\n");
-
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn standalone_windows_update_available_history_cell_snapshot() {
-    let cell =
-        UpdateAvailableHistoryCell::new("9.9.9".to_string(), Some(UpdateAction::StandaloneWindows));
-    let rendered = render_lines(&cell.display_lines(/*width*/ 110)).join("\n");
-
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn pnpm_update_available_history_cell_snapshot() {
-    let cell =
-        UpdateAvailableHistoryCell::new("9.9.9".to_string(), Some(UpdateAction::PnpmGlobalLatest));
-    let rendered = render_lines(&cell.display_lines(/*width*/ 110)).join("\n");
 
     insta::assert_snapshot!(rendered);
 }

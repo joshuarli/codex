@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "codex-file-search-cli"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+async-io = { package = "laputa-async-io", git = "https://github.com/laputa-systems/smolith.git", rev = "a624e7456809afeb2231e02c85ae2f3672328581" }
+async-process = { package = "laputa-async-process", git = "https://github.com/laputa-systems/smolith.git", rev = "a624e7456809afeb2231e02c85ae2f3672328581" }
+anyhow = "=1.0.103"
+clap = { version = "=4.5.58", features = ["derive"] }
+codex-file-search-core = { package = "codex-file-search", path = "../../codex-rs/file-search" }
+serde_json = "=1.0.157"
+
+[[bin]]
+name = "codex-file-search"
+path = "src/main.rs"
+
+[dev-dependencies]
+tempfile = "=3.27.0"

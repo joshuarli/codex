@@ -310,15 +310,8 @@ fn tui_groups_model_and_file_guidance_into_one_warning() -> Result<()> {
         .filter(|line| line.contains("-c/--config") && line.contains("deprecated"))
         .collect::<Vec<_>>()
         .join("\n");
-    // Elevated Windows launches always use an embedded server.
-    #[cfg(windows)]
-    let elevated = codex_app_server_daemon::is_elevated()?;
-    #[cfg(not(windows))]
-    let elevated = false;
-    let without_restart =
-        hints.strip_suffix(" If logs stay in the old folder, restart the Codex background server.");
-    assert_eq!(without_restart.is_some(), !elevated);
-    insta::assert_snapshot!(without_restart.unwrap_or(&hints), @"Warning: -c/--config is deprecated for model, log_dir. Use --model <MODEL> for new conversations. Save defaults in config.toml. Use an absolute path for log_dir. Relative paths start in the folder containing config.toml.");
+    assert!(!hints.contains("restart the Codex background server"));
+    insta::assert_snapshot!(hints, @"Warning: -c/--config is deprecated for model, log_dir. Use --model <MODEL> for new conversations. Save defaults in config.toml. Use an absolute path for log_dir. Relative paths start in the folder containing config.toml.");
     Ok(())
 }
 
