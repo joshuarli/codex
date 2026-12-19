@@ -199,7 +199,7 @@ pub(super) async fn run_main_inner(
     let override_usage = std::mem::take(&mut cli.shared.override_usage);
     // Keep the existing first-login eligibility, but never use it to discover
     // or start a background server.
-    let mut daemon_exclusion = daemon_startup::exclusion(
+    let daemon_exclusion = daemon_startup::exclusion(
         &cli,
         &cli_kv_overrides,
         &launch_loader_overrides,
@@ -478,7 +478,7 @@ pub(super) async fn run_main_inner(
         screen,
     )?;
 
-    let mut app_server_target = presentation_target;
+    let app_server_target = presentation_target;
     let cloud_preview_available = app_server_target.uses_embedded_network_policy();
     let remote_cwd_override = cli
         .cwd
@@ -678,27 +678,23 @@ pub(super) async fn run_main_inner(
     } else {
         None
     };
-    // Compatibility is checked for an explicitly selected legacy local server only.
-    // Starting a new background process is never part of TUI launch.
-    let managed_daemon = false;
-    let compatibility_warning = daemon_recovery::check(
-        &mut startup_draft,
-        &app_server_target,
-        &config,
-        &cli_kv_overrides,
-        managed_daemon,
-    )
-    .await?;
-    if compatibility_warning.is_some() {
-        app_server_target = AppServerTarget::Embedded;
-        daemon_exclusion = Some("daemon feature settings");
+    // Preserve compatibility validation for an explicitly selected local server.
+    // Never restart it or silently fall back to a different execution authority.
+    if let Some(warning) = startup_draft
+        .run_until(daemon_startup::compatibility_warning(
+            &app_server_target,
+            &config,
+            &cli_kv_overrides,
+        ))
+        .await?
+        .map_err(std::io::Error::other)?
+    {
+        return Err(std::io::Error::other(warning));
     }
     if app_server_target.uses_embedded_network_policy() {
         embedded_network_policy.activate(&mut config);
     }
-    let daemon_startup_warning = elevated_warning
-        .map(str::to_string)
-        .or(compatibility_warning);
+    let daemon_startup_warning = elevated_warning.map(str::to_string);
     #[cfg(target_os = "macos")]
     let local_runtime_paths = local_runtime_paths.with_allowed_symlinked_codex_home(
         codex_config::allowed_symlinked_codex_home(&config.config_layer_stack, &config.codex_home),
@@ -821,7 +817,6 @@ pub(super) async fn run_main_inner(
                 Some("executor selection (CODEX_EXEC_SERVER_URL)") => "exec_server_url",
                 Some("custom configuration loader") => "custom_config_loader",
                 Some(daemon_startup::CONFIG_OVERRIDE_EXCLUSION) => "config_override",
-                Some("daemon feature settings") => "daemon_compatibility",
                 None if selection_reason == "embedded_default" => "embedded_default",
                 None if selected_local_daemon => "daemon_connection_failed",
                 None if selection_reason == "agents" => "agents_embedded",
@@ -988,7 +983,7 @@ pub(super) async fn run_main_inner(
         cloud_preview_available,
         managed_worktree.clone(),
         daemon_startup_warning,
-        managed_daemon,
+        /*managed_daemon*/ false,
         launch_telemetry,
         startup_draft,
     ))
@@ -997,26 +992,6 @@ pub(super) async fn run_main_inner(
 
     if let Some(worktree) = managed_worktree.as_ref() {
         worktree.report_startup_failure();
-    }
-
-    // The TUI owns this request's consent. The child is silent; installation remains unconfirmed.
-    if let Ok(exit) = &app_result
-        && let Some(UpdateAction::Daemon(source)) = exit.update_action
-        && let Some(metrics) = otel.as_ref().and_then(codex_otel::OtelProvider::metrics)
-    {
-        let mut tags = daemon_settings.to_vec();
-        tags.extend([
-            ("initiation_source", "tui_handoff"),
-            (
-                "update_target",
-                match source {
-                    DaemonUpdateSource::PublicStable => "public_stable",
-                    DaemonUpdateSource::ThisCli => "this_cli",
-                },
-            ),
-            ("outcome", "handoff_requested"),
-        ]);
-        let _ = metrics.counter("codex.daemon.update", /*inc*/ 1, &tags);
     }
 
     if let Some(otel) = otel

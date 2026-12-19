@@ -23,7 +23,8 @@ pub(super) fn is_builtin_oss_provider(provider: &str) -> bool {
 }
 
 #[cfg(any(windows, test))]
-pub(super) const ELEVATED_LAUNCH_WARNING: &str = "Running as administrator: shared background server disabled. To enable it, restart Codex in a terminal without administrator permissions.";
+pub(super) const ELEVATED_LAUNCH_WARNING: &str =
+    "Running as administrator: shared background server disabled.";
 
 #[derive(Debug, thiserror::Error)]
 #[error("Cannot use the shared background server: {reason}.\n{FAILURE_HINT}")]

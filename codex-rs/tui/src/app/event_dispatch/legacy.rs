@@ -18,30 +18,7 @@ impl App {
             self.verify_managed_daemon().await;
         }
         match event {
-            AppEvent::OpenDaemonMenu => {
-                let policy_error = if self.daemon_cli_executable.is_some()
-                    && !matches!(self.app_server_target, AppServerTarget::Remote { .. } | AppServerTarget::Cloud)
-                {
-                    codex_app_server_daemon::ensure_updates_allowed().await.err().map(|error| error.to_string())
-                } else {
-                    None
-                };
-                self.open_daemon_menu(policy_error.as_deref());
-            }
-            AppEvent::ConfirmDaemonUpdate(source) => {
-                match codex_app_server_daemon::ensure_updates_allowed().await {
-                    Ok(()) => self.confirm_daemon_update(source),
-                    Err(error) => self.chat_widget.add_error_message(error.to_string()),
-                }
-            }
-            AppEvent::RunDaemonUpdate(source) => {
-                if let Err(error) = codex_app_server_daemon::ensure_updates_allowed().await {
-                    self.chat_widget.add_error_message(error.to_string());
-                    return Ok(AppRunControl::Continue);
-                }
-                self.pending_update_action = Some(UpdateAction::Daemon(source));
-                return Ok(self.handle_exit_mode(app_server, ExitMode::Immediate).await);
-            }
+            AppEvent::OpenDaemonMenu => self.open_daemon_menu(),
             AppEvent::UserVerificationApproved { prompt_cancelled, thread_id, server_name, request_id } => {
                 if !prompt_cancelled.is_cancelled() {
                     Box::pin(self.start_user_verification(app_server, thread_id, server_name, request_id, prompt_cancelled)).await?;
