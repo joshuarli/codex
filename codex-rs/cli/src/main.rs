@@ -1,3 +1,7 @@
+// The pinned release nightly overflows the default limit of 128 while proving
+// `Send` for the app-server dispatch futures monomorphized into this binary (E0275).
+#![recursion_limit = "256"]
+
 use clap::Args;
 use clap::CommandFactory;
 use clap::Parser;
