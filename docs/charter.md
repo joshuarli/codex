@@ -82,3 +82,10 @@ qualification.
    each touched shipping target and a real launcher replay. Mark cross-links,
    fixtures, unrun gates and actual native runs separately. Do not promote
    on assumptions or silently change a decision during a rebase.
+4. Stamp the version in one place: `[workspace.package] version` in
+   `codex-rs/Cargo.toml` and the matching workspace entries in
+   `codex-rs/Cargo.lock`, as upstream release branches do. Use the plain
+   `X.Y.Z` of the newest stable upstream `rust-vX.Y.Z` tag whose branch
+   point (merge-base with upstream `main`) is contained in the fork base;
+   the `usr` launcher refuses `0.0.0` and anything below 0.173.0. Currently
+   0.179.0 (branch point `809ed3d5e4d4`).
