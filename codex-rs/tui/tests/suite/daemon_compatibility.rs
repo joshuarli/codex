@@ -1,10 +1,9 @@
-//! Exercises daemon compatibility recovery through real TUI startup.
+//! Explicit legacy-local compatibility fails closed without changing execution authority.
 
 use super::focus_palette::PtyCodex;
 use super::focus_palette::prepare_timed_startup;
 use anyhow::Context;
 use anyhow::Result;
-use anyhow::bail;
 use anyhow::ensure;
 use codex_app_server_protocol::InitializeResponse;
 use codex_app_server_protocol::JSONRPCMessage;
@@ -12,19 +11,7 @@ use futures::SinkExt;
 use futures::StreamExt;
 use serde_json::json;
 use tokio::net::UnixListener;
-use tokio::net::UnixStream;
-use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
-
-async fn read_version_probe_message(
-    probe: &mut WebSocketStream<UnixStream>,
-) -> Result<JSONRPCMessage> {
-    let frame = probe
-        .next()
-        .await
-        .context("daemon version probe disconnected")??;
-    Ok(serde_json::from_str(frame.to_text()?)?)
-}
 
 enum FeatureOverride {
     Enable,
@@ -32,17 +19,17 @@ enum FeatureOverride {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn incompatible_daemon_can_run_embedded_for_explicitly_enabled_feature() -> Result<()> {
-    FeatureOverride::Enable.check_embedded_fallback().await
+async fn incompatible_explicit_server_rejects_enabled_feature_without_fallback() -> Result<()> {
+    FeatureOverride::Enable.check_rejection().await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn incompatible_daemon_can_run_embedded_for_explicitly_disabled_feature() -> Result<()> {
-    FeatureOverride::Disable.check_embedded_fallback().await
+async fn incompatible_explicit_server_rejects_disabled_feature_without_fallback() -> Result<()> {
+    FeatureOverride::Disable.check_rejection().await
 }
 
 impl FeatureOverride {
-    async fn check_embedded_fallback(self) -> Result<()> {
+    async fn check_rejection(self) -> Result<()> {
         let enabled = matches!(self, Self::Enable);
         // The startup screen displays the cwd, so a checkout named "warning" can match early.
         let workspace = tempfile::tempdir_in("/tmp")?;
@@ -101,77 +88,25 @@ impl FeatureOverride {
                     .send(Message::Text(response.to_string().into()))
                     .await?;
             }
-            // Recovery checks the daemon version on a new connection before offering a choice.
-            let (stream, _) = listener.accept().await?;
-            let mut probe = tokio_tungstenite::accept_async(stream).await?;
-            let JSONRPCMessage::Request(request) = read_version_probe_message(&mut probe).await?
-            else {
-                bail!("expected initialize request from the daemon version probe");
-            };
-            ensure!(
-                request.method == "initialize"
-                    && request.params.as_ref().is_some_and(
-                        |params| params["clientInfo"]["name"] == "codex_app_server_daemon"
-                    ),
-                "expected the daemon version probe after the compatibility check",
-            );
-            let response = json!({"id": request.id, "result": initialize});
-            probe
-                .send(Message::Text(response.to_string().into()))
-                .await?;
-            let initialized = read_version_probe_message(&mut probe).await?;
-            ensure!(
-                matches!(initialized, JSONRPCMessage::Notification(n) if n.method == "initialized"),
-                "daemon version probe did not acknowledge initialize",
-            );
             Ok::<_, anyhow::Error>(listener.into_std()?)
         });
         let feature = format!("features.api_key_model_discovery={enabled}");
-        let mut terminal = PtyCodex::start(&cwd, home, &["-c", &feature])?;
-        terminal.wait_for_screen("Background server has incompatible feature settings")?;
-        let listener = tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 5), server)
-            .await
-            .context("recovery prompt appeared without a completed daemon version probe")???;
-        terminal.write_input(b"1")?;
-        terminal.wait_for_startup()?;
-        terminal.wait_for_screen("warning")?;
-        terminal.write_input(b"\x14")?;
-        let (snapshot, warning_end) = match self {
-            Self::Enable => (
-                "daemon_feature_mismatch",
-                "api_key_model_discovery to be enabled.",
-            ),
-            Self::Disable => (
-                "daemon_override_mismatch",
-                "api_key_model_discovery to be disabled.",
-            ),
-        };
-        terminal.wait_for_screen(warning_end)?;
+        let endpoint = format!("unix://{}", socket.as_path().display());
+        let mut terminal =
+            PtyCodex::start_cli(&cwd, home, &["--remote", &endpoint, "-c", &feature])?;
+        let rejected = terminal
+            .wait_for_exit(std::time::Instant::now() + std::time::Duration::from_secs(30))?;
+        ensure!(!rejected.success(), "incompatible explicit server launched");
         let screen = terminal.screen_contents();
-        let warning = screen
-            .lines()
-            .find(|line| line.contains("Running without the shared background server"))
-            .context("missing warning line")?;
-        insta::assert_snapshot!(snapshot, warning);
-        terminal.write_input(b"\x14")?;
-        // Attaching the initial thread dismisses any open status panel. The status
-        // line shows the separator only once the thread ID is present.
-        terminal.wait_for_screen(" · Ready")?;
-        // Submit the command as one paste event, not a partially buffered key burst.
-        terminal.write_input(b"\x1b[200~/status\x1b[201~")?;
-        terminal.wait_for_screen("/status")?;
-        terminal.write_input(b"\r")?;
-        terminal.wait_for_screen("Model:")?;
-        ensure!(!terminal.screen_contains("unix://"));
-        // No one has accepted since the probe. Even a retry that immediately disconnected
-        // and fell back to embedded would still be queued on this nonblocking listener.
-        match listener.accept() {
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(err) => return Err(err.into()),
-            Ok(_) => {
-                bail!("TUI reconnected to the daemon after choosing to run without it ({feature})")
-            }
-        }
+        ensure!(screen.contains("api_key_model_discovery"), "{screen}");
+        let listener = tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .context("explicit compatibility connection did not finish")???;
+        // It must not reconnect to restart a managed process or switch execution backends.
+        ensure!(
+            listener.accept().unwrap_err().kind() == std::io::ErrorKind::WouldBlock,
+            "unexpected second daemon connection"
+        );
         Ok(())
     }
 }
@@ -218,8 +153,13 @@ async fn approval_preset_is_scoped_to_the_initial_thread() -> Result<()> {
             Some("openai"),
             /*git_info*/ None,
         )?;
-        let (mut daemon, _) = super::unix_daemon::start(home.path(), &[]).await?;
-        let mut terminal = PtyCodex::start_cli(&cwd, home, args)?;
+        let (mut daemon, endpoint) = super::unix_daemon::start(home.path(), &[]).await?;
+        let mut invocation = Vec::new();
+        if shared {
+            invocation.extend(["--remote", endpoint.as_str()]);
+        }
+        invocation.extend_from_slice(args);
+        let mut terminal = PtyCodex::start_cli(&cwd, home, &invocation)?;
         // The trailing separator appears once the initial thread is attached.
         terminal.wait_for_screen("Approve for me ·")?;
         terminal.write_input(b"\x1b[200~/status\x1b[201~\r")?;

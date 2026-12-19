@@ -684,7 +684,7 @@ impl PtyCodex {
         self.parser.screen().contents()
     }
 
-    fn wait_for_exit(&mut self, deadline: Instant) -> Result<std::process::ExitStatus> {
+    pub(super) fn wait_for_exit(&mut self, deadline: Instant) -> Result<std::process::ExitStatus> {
         while Instant::now() < deadline {
             self.read_output(Duration::from_millis(/*millis*/ 50))?;
             self.answer_startup_queries()?;
