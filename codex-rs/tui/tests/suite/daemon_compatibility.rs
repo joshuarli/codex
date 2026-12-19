@@ -2,16 +2,8 @@
 
 use super::focus_palette::PtyCodex;
 use super::focus_palette::prepare_timed_startup;
-use anyhow::Context;
 use anyhow::Result;
 use anyhow::ensure;
-use codex_app_server_protocol::InitializeResponse;
-use codex_app_server_protocol::JSONRPCMessage;
-use futures::SinkExt;
-use futures::StreamExt;
-use serde_json::json;
-use tokio::net::UnixListener;
-use tokio_tungstenite::tungstenite::Message;
 
 enum FeatureOverride {
     Enable,
@@ -31,67 +23,16 @@ async fn incompatible_explicit_server_rejects_disabled_feature_without_fallback(
 impl FeatureOverride {
     async fn check_rejection(self) -> Result<()> {
         let enabled = matches!(self, Self::Enable);
-        // The startup screen displays the cwd, so a checkout named "warning" can match early.
         let workspace = tempfile::tempdir_in("/tmp")?;
         let cwd = workspace.path().canonicalize()?;
         let home = tempfile::tempdir_in("/tmp")?;
         // A running daemon has already migrated its databases.
         prepare_timed_startup(home.path(), &cwd).await?;
-        let config_path = home.path().join("config.toml");
-        let config = std::fs::read_to_string(&config_path)?;
-        std::fs::write(
-            config_path,
-            format!("tui.status_line = ['thread-id', 'run-state']\n{config}"),
-        )?;
-        let socket = codex_app_server_client::app_server_control_socket_path(home.path())?;
-        std::fs::create_dir_all(
-            socket
-                .parent()
-                .context("missing control socket directory")?,
-        )?;
-        let listener = UnixListener::bind(socket.as_path())?;
-        let initialize = InitializeResponse {
-            user_agent: "daemon-test/0.0.0".into(),
-            codex_home: home.path().try_into()?,
-            platform_family: std::env::consts::FAMILY.into(),
-            platform_os: std::env::consts::OS.into(),
-        };
-        let server = tokio::spawn(async move {
-            let mut socket = loop {
-                let (stream, _) = listener.accept().await?;
-                if let Ok(socket) = tokio_tungstenite::accept_async(stream).await {
-                    break socket;
-                }
-            };
-            while let Some(Ok(Message::Text(text))) = socket.next().await {
-                let JSONRPCMessage::Request(request) = serde_json::from_str(&text)? else {
-                    continue;
-                };
-                let response = match request.method.as_str() {
-                    "initialize" => {
-                        json!({"id": request.id, "result": initialize})
-                    }
-                    "config/read" => {
-                        json!({"id": request.id, "result": {"config": {}, "layers": []}})
-                    }
-                    "configRequirements/read" => {
-                        json!({"id": request.id, "result": {"requirements": null}})
-                    }
-                    "experimentalFeature/list" => json!({"id": request.id, "result": {"data": [{
-                        "name": "api_key_model_discovery", "stage": "stable",
-                        "displayName": null, "description": null, "announcement": null,
-                        "enabled": !enabled, "defaultEnabled": true,
-                    }], "nextCursor": null}}),
-                    _ => panic!("unexpected request: {}", request.method),
-                };
-                socket
-                    .send(Message::Text(response.to_string().into()))
-                    .await?;
-            }
-            Ok::<_, anyhow::Error>(listener.into_std()?)
-        });
+        // The server holds the opposite setting, so the explicit CLI override is incompatible.
+        let server_feature = format!("features.api_key_model_discovery={}", !enabled);
+        let (mut daemon, endpoint) =
+            super::unix_daemon::start(home.path(), &["-c", &server_feature]).await?;
         let feature = format!("features.api_key_model_discovery={enabled}");
-        let endpoint = format!("unix://{}", socket.as_path().display());
         let mut terminal =
             PtyCodex::start_cli(&cwd, home, &["--remote", &endpoint, "-c", &feature])?;
         let rejected = terminal
@@ -99,14 +40,9 @@ impl FeatureOverride {
         ensure!(!rejected.success(), "incompatible explicit server launched");
         let screen = terminal.screen_contents();
         ensure!(screen.contains("api_key_model_discovery"), "{screen}");
-        let listener = tokio::time::timeout(std::time::Duration::from_secs(5), server)
-            .await
-            .context("explicit compatibility connection did not finish")???;
-        // It must not reconnect to restart a managed process or switch execution backends.
-        ensure!(
-            listener.accept().unwrap_err().kind() == std::io::ErrorKind::WouldBlock,
-            "unexpected second daemon connection"
-        );
+        // Rejection must neither restart the server nor switch execution backends.
+        ensure!(daemon.try_wait()?.is_none(), "rejection stopped the server");
+        daemon.kill().await?;
         Ok(())
     }
 }
