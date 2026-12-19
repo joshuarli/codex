@@ -46,7 +46,7 @@ fn check_terminal_resume_procfs(
 
 #[tokio::test]
 #[cfg(unix)]
-async fn auto_daemon_start_attaches_to_shared_server() -> Result<()> {
+async fn normal_tui_uses_embedded_server_even_with_legacy_daemon_package() -> Result<()> {
     daemon_startup("start").await
 }
 
@@ -58,7 +58,7 @@ async fn terminal_resume_reports_the_native_executable_and_clears_on_quit() -> R
 
 #[tokio::test]
 #[cfg(unix)]
-async fn agents_can_offer_restart_for_managed_daemon() -> Result<()> {
+async fn explicitly_attached_agents_can_offer_restart_for_managed_daemon() -> Result<()> {
     daemon_startup("agents").await
 }
 
@@ -100,7 +100,7 @@ async fn startup_folder_consent_explains_connection_loss() -> Result<()> {
 
 #[tokio::test]
 #[cfg(unix)]
-async fn discovered_managed_daemon_can_restart_with_auto_start_disabled() -> Result<()> {
+async fn explicitly_attached_managed_daemon_can_restart_with_auto_start_disabled() -> Result<()> {
     daemon_startup("discovered").await
 }
 
@@ -165,7 +165,7 @@ async fn daemon_exclusion_survives_fork_picker() -> Result<()> {
 }
 
 #[tokio::test]
-async fn daemon_auto_start_preserves_bedrock_onboarding() -> Result<()> {
+async fn embedded_default_preserves_bedrock_onboarding() -> Result<()> {
     daemon_startup("bedrock").await
 }
 
@@ -448,9 +448,11 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
     }
     let pid_file = home.path().join("app-server-daemon/daemon.pid");
     let result = async {
-        let mut existing_daemon = if matches!(command, "bedrock-running" | "discovered" | "agents-no-daemon")
-            || command == "oss-custom-cli"
-            || (mismatch && !disabling)
+        let explicitly_attach = matches!(command, "agents" | "bedrock-running" | "discovered")
+            || mismatch
+            || trust_restart;
+        let mut existing_daemon = if explicitly_attach
+            || matches!(command, "agents-no-daemon" | "oss-custom-cli")
         {
             if command == "bedrock-running" {
                 // This Unix-only case uses a daemon-only token and no ambient profiles.
@@ -476,6 +478,10 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
         } else {
             None
         };
+        if explicitly_attach {
+            let path = codex_app_server_client::app_server_control_socket_path(home.path())?;
+            args.extend(["--remote".into(), format!("unix://{}", path.as_path().display())]);
+        }
         let expected = if command == "restore" {
             MODEL_LABEL
         } else if matches!(command, "missing-resume" | "db-recovery") {
@@ -493,8 +499,8 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             "Erroraddingdirectories:"
         } else if command == "start" {
             args.extend(["--search".into(), "--approve-for-me".into()]);
-            steps.push_back((MODEL_LABEL, b"/status\r"));
-            "Server:Localbackgroundserver"
+            steps.push_back((MODEL_LABEL, b"/daemon\r"));
+            "Notconnectedtothelocalbackgroundserver"
         } else if command == "resume-fresh" {
             args.extend(["--sandbox", "read-only", "resume", "--approve-for-me", "--add-dir", ".", "--strict-config"].map(String::from));
             steps.push_back(("Nosessionsyet", b"\x1b"));
@@ -557,8 +563,8 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             steps.push_back((MODEL_LABEL, b"\x14"));
             "Runningasadministrator:sharedbackgroundserverdisabled."
         } else if command == "restrictive-job" {
-            steps.push_back((MODEL_LABEL, b"\x14"));
-            "Runningwithoutthesharedbackgroundserver:thisWindowslauncher"
+            steps.push_back((MODEL_LABEL, b"/daemon\r"));
+            "Notconnectedtothelocalbackgroundserver"
         } else if mismatch {
             args.extend(if disabling && !persisted {
                 ["--disable".into(), "auth_elicitation".into()]
@@ -616,12 +622,8 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             } else {
                 steps.push_back(("Nosessionsyet", b"\x1b"));
             }
-            steps.push_back((MODEL_LABEL, b"\x14"));
-            if elevated {
-                "Runningasadministrator:sharedbackgroundserverdisabled."
-            } else {
-                "Runningwithoutthesharedbackgroundserver:--strict-config"
-            }
+            steps.push_back((MODEL_LABEL, b"/daemon\r"));
+            "Notconnectedtothelocalbackgroundserver"
         };
         let program = if cfg!(windows) && command == "restrictive-job" {
             env.insert("CODEX_TEST_RESTRICTIVE_DAEMON_START".into(), "1".into());
@@ -821,8 +823,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                             }
                         }
                     } else if command == "start" {
-                        ensure!(text.contains("Server:Localbackgroundserver"));
-                        ensure!(home.path().join("app-server-daemon/daemon.pid").exists());
+                        ensure!(!pid_file.exists(), "normal TUI started a background server");
                     } else if command == "restore" {
                         use base64::{Engine, engine::general_purpose::STANDARD};
                         use sha2::Digest;
@@ -831,7 +832,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                         let Some(id) = status.split_whitespace().find(|s| codex_protocol::ThreadId::from_string(s).is_ok()) else {
                             continue;
                         };
-                        ensure!(pid_file.exists());
+                        ensure!(!pid_file.exists());
                         let executable = codex.to_str().context("executable is not UTF-8")?;
                         let argv = [executable, "resume", id].map(|arg| STANDARD.encode(arg)).join(",");
                         let cwd = STANDARD.encode(workspace_path.to_str().context("workspace path is not UTF-8")?);
@@ -874,17 +875,8 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                     } else if elevated_launch {
                         ensure!(!home.path().join("app-server-daemon").exists());
                         ensure!(!home.path().join("packages/app-server-daemon").exists());
-                    } else if bedrock_onboarding {
-                        ensure!(pid_file.exists() != elevated);
-                    } else if command == "restrictive-job" {
+                    } else if bedrock_onboarding || command == "restrictive-job" {
                         ensure!(!pid_file.exists());
-                        if !elevated {
-                            let contents = screen.screen().contents();
-                            let warning = contents.lines()
-                                .find(|line| line.contains("Running without the shared background server:"))
-                                .context("missing rendered fallback warning")?;
-                            insta::assert_snapshot!("restrictive_launcher_warning", warning.trim());
-                        }
                     }
                     return Ok::<_, anyhow::Error>(());
                 }
@@ -909,20 +901,18 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
         ))
     }
     .await;
-    // Elevated fresh Bedrock onboarding already verified that no daemon started.
-    if elevated
-        && command == "bedrock"
-        && let Ok((session, Ok(Ok(())))) = &result
-    {
-        session.terminate();
-        return Ok(());
-    }
-    // Stop the detached daemon, including on timeout or failed assertions.
-    let stopped = Command::new(&codex)
-        .env_clear()
-        .envs(&env)
-        .args(["app-server", "daemon", "stop"])
-        .output()?;
+    // Clean up a fixture-managed process without touching daemon state for embedded cases.
+    let stopped = if pid_file.exists() {
+        Some(
+            Command::new(&codex)
+                .env_clear()
+                .envs(&env)
+                .args(["app-server", "daemon", "stop"])
+                .output()?,
+        )
+    } else {
+        None
+    };
     let (session, result) = result?;
     session.terminate();
     result??;
@@ -967,10 +957,12 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             );
         }
     }
-    ensure!(
-        stopped.status.success(),
-        "{}",
-        String::from_utf8_lossy(&stopped.stderr)
-    );
+    if let Some(stopped) = stopped {
+        ensure!(
+            stopped.status.success(),
+            "{}",
+            String::from_utf8_lossy(&stopped.stderr)
+        );
+    }
     Ok(())
 }

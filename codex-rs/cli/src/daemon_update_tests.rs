@@ -1,23 +1,16 @@
 #![cfg(test)]
 
 use super::*;
-use codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR;
-use codex_login::CODEX_ACCESS_TOKEN_ENV_VAR;
-use codex_protocol::shell_environment::OPENAI_FEDERATION_RULE_ID_ENV_VAR;
 use codex_tui::DaemonUpdateSource;
 use predicates::str::contains;
 use pretty_assertions::assert_eq;
 use std::os::unix::fs::PermissionsExt;
 
-#[tokio::test]
-async fn package_update_runs_outside_the_project() -> anyhow::Result<()> {
+#[test]
+fn package_update_runs_outside_the_project_without_updating_the_daemon() -> anyhow::Result<()> {
     const CHILD: &str = "CODEX_TEST_PACKAGE_UPDATE_CHILD";
     if std::env::var_os(CHILD).is_some() {
-        return update_cli_and_daemon(
-            UpdateAction::PnpmGlobalLatest,
-            &CliConfigOverrides::default(),
-        )
-        .await;
+        return run_update_action(UpdateAction::PnpmGlobalLatest, /*cli_executable*/ None);
     }
 
     let project = tempfile::tempdir()?;
@@ -30,7 +23,7 @@ async fn package_update_runs_outside_the_project() -> anyhow::Result<()> {
     command
         .args([
             "--exact",
-            "daemon_update_tests::package_update_runs_outside_the_project",
+            "daemon_update_tests::package_update_runs_outside_the_project_without_updating_the_daemon",
         ])
         .current_dir(project.path())
         .env_clear()
@@ -51,56 +44,26 @@ async fn package_update_runs_outside_the_project() -> anyhow::Result<()> {
     std::fs::create_dir_all(selected.join("bin"))?;
     std::fs::write(selected.join("bin/codex"), "")?;
     std::os::unix::fs::symlink(selected, root.join("current"))?;
-    command.assert().success().stderr(contains("pinned"));
-
     std::fs::write(root.join("auto-update-version"), release)?;
     let state = project.path().join("app-server-daemon");
     std::fs::create_dir_all(&state)?;
     let settings = state.join("settings.json");
-    std::fs::write(&settings, r#"{"updater":{"autoUpdateEnabled":false}}"#)?;
+    std::fs::write(&settings, "{invalid")?;
+    std::fs::write(project.path().join("config.toml"), "[invalid")?;
+
+    // Invalid legacy daemon settings cannot affect an ordinary package update.
+    // No managed package is rewritten, contacted, restarted or installed.
     command
         .assert()
         .success()
-        .stderr(contains("automatic updates are disabled"));
-
-    // Excluded shells should skip even a broken daemon configuration.
-    std::fs::write(&settings, "{invalid")?;
-    for (key, value, reason) in [
-        (
-            CODEX_ACCESS_TOKEN_ENV_VAR,
-            "test",
-            "CODEX_ACCESS_TOKEN is set",
-        ),
-        (
-            CODEX_EXEC_SERVER_URL_ENV_VAR,
-            "none",
-            "CODEX_EXEC_SERVER_URL is set",
-        ),
-        (
-            OPENAI_FEDERATION_RULE_ID_ENV_VAR,
-            "rule-test",
-            "workload identity",
-        ),
-    ] {
-        command
-            .env(key, value)
-            .assert()
-            .success()
-            .stdout(contains("Update ran successfully"))
-            .stderr(contains(reason));
-        command.env_remove(key);
-    }
-
-    // Fail configuration loading before any network request.
-    std::fs::remove_file(settings)?;
-    std::fs::write(project.path().join("config.toml"), "[invalid")?;
-    command
-        .assert()
-        .failure()
-        .stderr(contains("CLI update succeeded"))
-        .stderr(contains("codex app-server daemon update"))
-        .stderr(contains("/daemon"))
-        .stderr(contains("codex app-server daemon start"));
+        .stdout(contains("Update ran successfully"))
+        .stderr(predicates::str::is_empty());
+    assert_eq!(std::fs::read_to_string(settings)?, "{invalid");
+    assert_eq!(
+        std::fs::read_to_string(root.join("auto-update-version"))?,
+        release
+    );
+    assert_eq!(std::fs::read_link(root.join("current"))?, selected);
     Ok(())
 }
 
