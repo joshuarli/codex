@@ -441,7 +441,6 @@ impl App {
         startup_hooks_browser: Option<HooksListEntry>,
         daemon_startup_warning: Option<String>,
         managed_daemon: bool,
-        daemon_update_task: &mut Option<JoinHandle<anyhow::Result<()>>>,
         mut startup_draft: StartupDraftPump,
         managed_worktree: Option<crate::ManagedTuiWorktree>,
         daemon_cli_executable: Option<AbsolutePathBuf>,
@@ -728,14 +727,6 @@ impl App {
         if let Some(connection) = &mut remote_connection {
             connection.is_managed_daemon = connection.is_local_daemon && managed_daemon;
         }
-        let mut check_daemon_update =
-            matches!(app_server_target, AppServerTarget::LocalDaemon { .. })
-                && config.check_for_update_on_startup
-                && config.features.enabled(Feature::DaemonUpdates)
-                && app_server.server_version().is_some_and(|server| {
-                    crate::update_versions::server_version_notice_kind(CODEX_CLI_VERSION, server)
-                        == Some(crate::update_versions::ServerVersionNoticeKind::Older)
-                });
         let initial_server_version_notice =
             if !matches!(app_server_target, AppServerTarget::Embedded) {
                 crate::status::remote_connection::pending_server_version_notice(
@@ -1398,7 +1389,6 @@ See the Codex keymap documentation for supported actions and examples."
             },
             daemon_cli_executable,
             pending_update_action: None,
-            daemon_restart: None,
             remote_control_pending: false,
             pending_shutdown_exit_thread_id: None,
             windows_sandbox: WindowsSandboxState {
@@ -1658,7 +1648,6 @@ See the Codex keymap documentation for supported actions and examples."
 
         let mut parked_side_completions = HashMap::<_, Vec<AppEvent>>::new();
         let mut previous_view = app.chat_widget.view_id().clone();
-        let update_shutdown = CancellationToken::new();
         let mut notice_owner = app.selected_backend_id();
         let mut notice_poll_at = tokio::time::Instant::now() + Duration::from_secs(60);
         let mut notice_fetch: Option<
@@ -1685,18 +1674,6 @@ See the Codex keymap documentation for supported actions and examples."
                             Box::new(history_cell::StartupWarningsCell::new(vec![hint])),
                         );
                     }
-                }
-                // Wait until startup RPCs have finished and we can reconnect after a restart.
-                if check_daemon_update
-                    && !app.pending_startup_thread_start
-                    && !app.reconnect.offline
-                {
-                    check_daemon_update = false;
-                    *daemon_update_task = Some(tokio::spawn(
-                        codex_app_server_daemon::request_background_update_check(
-                            update_shutdown.clone().cancelled_owned(),
-                        ),
-                    ));
                 }
                 if managed_worktree.is_none() {
                     app.release_abandoned_startup(&mut backends).await;
@@ -1983,18 +1960,6 @@ See the Codex keymap documentation for supported actions and examples."
                     Some(()) = async {
                         tui.terminal_resume.as_mut()?.check_save().await
                     } => AppRunControl::Continue,
-                    result = async {
-                        match app.daemon_restart.as_mut() {
-                            Some(task) => task.await,
-                            None => std::future::pending().await,
-                        }
-                    }, if app.daemon_restart.is_some() => {
-                        app.daemon_restart = None;
-                        if let Err(err) = result.unwrap_or_else(|err| Err(err.into())) {
-                            app.chat_widget.add_error_message(format!("Could not restart the background server: {err:#}"));
-                        }
-                        AppRunControl::Continue
-                    }
                     Some(result) = futures::future::OptionFuture::from(cloud_discovery.as_mut()) => {
                         cloud_discovery = None;
                         if let Some(backend) = result {
@@ -2474,7 +2439,6 @@ See the Codex keymap documentation for supported actions and examples."
         }
         // Let the pending terminal poll unwind while the app server shuts down.
         tui.pause_events();
-        update_shutdown.cancel();
         drop(cloud_discovery);
         app.chat_widget.cancel_image_paste();
         app.reconnect.cloud_resume = None;
@@ -2502,11 +2466,6 @@ See the Codex keymap documentation for supported actions and examples."
         let clear_pet_result = tui.clear_ambient_pet_image();
         let clear_images = tui.terminal.clear_frame_images(&mut tui.retained_images);
         let clear_result = clear_images.and(tui.terminal.clear());
-        if let Some(task) = app.daemon_restart.take()
-            && let Err(err) = task.await.unwrap_or_else(|err| Err(err.into()))
-        {
-            tracing::warn!(error = %err, "failed to finish background server restart during exit");
-        }
         // Background callbacks can retain event senders after the input loop exits.
         app.app_event_tx.pasted_images.clear();
         // Keep the alternate screen active until the outer guard restores both keyboard stacks.

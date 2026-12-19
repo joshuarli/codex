@@ -35,10 +35,13 @@ sets the wider direction; this document owns the fork's product choices.
   publishers (npm, WinGet, R2, DotSlash release, site and SDK publishing).
   Keep build/test tooling that still supports retained use, including any
   development-only DotSlash or SDK tooling with a real consumer.
-- **Pending implementation:** remove the persistent local background daemon
-  cleanly. This is not an instruction to drop embedded or foreground app-server,
-  explicit remote connections, or any security control. Do not call the daemon
-  removed until those paths and local-daemon-only failure behavior are tested.
+- The draft retires persistent local app-server and remote-control daemon
+  startup, restart, self-update, and managed-runtime entry points. Keep the
+  embedded and foreground servers, explicit remote connections, and the narrow
+  legacy compatibility needed for endpoint clients, safe stop/version, and
+  queue/archive safety. Do not restore background startup during a rebase. The
+  draft is not release-qualified: its foreground/retired-route and PTY runtime
+  checks still need to run against the exact candidate.
 
 Implementation detail stays in the code and the exact review diff. For the
 initial [fork draft #2](https://github.com/joshuarli/codex/pull/2), changes on

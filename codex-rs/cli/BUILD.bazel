@@ -21,15 +21,10 @@ codex_rust_crate(
     test_data_extra = glob(["src/**/snapshots/**"]),
 )
 
-# Real installation copies a full debug package. Run after other Bazel tests
-# on the CI runner so remote executors do not amplify shared-disk writeback.
 rust_test(
     name = "cli-app_server_daemon_package-test",
     timeout = "long",
-    srcs = [
-        "tests/app_server_daemon/package.rs",
-        "tests/app_server_daemon/support.rs",
-    ],
+    srcs = ["tests/app_server_daemon/package.rs"],
     args = ["--test-threads=1"],
     crate_name = "app_server_daemon_package",
     crate_root = "tests/app_server_daemon/package.rs",

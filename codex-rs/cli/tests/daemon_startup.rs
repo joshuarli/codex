@@ -1,9 +1,8 @@
-//! Exercises daemon startup and excluded resume/fork pickers with Cargo's CLI executable.
+//! Exercises the embedded startup and resume/fork pickers with Cargo's CLI executable.
 
 use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::ensure;
-use codex_protocol::config_types::WebSearchMode;
 use pretty_assertions::assert_eq;
 use std::collections::VecDeque;
 use std::fs;
@@ -46,7 +45,7 @@ fn check_terminal_resume_procfs(
 
 #[tokio::test]
 #[cfg(unix)]
-async fn auto_daemon_start_attaches_to_shared_server() -> Result<()> {
+async fn normal_tui_uses_embedded_server_even_with_legacy_daemon_package() -> Result<()> {
     daemon_startup("start").await
 }
 
@@ -58,19 +57,7 @@ async fn terminal_resume_reports_the_native_executable_and_clears_on_quit() -> R
 
 #[tokio::test]
 #[cfg(unix)]
-async fn agents_can_offer_restart_for_managed_daemon() -> Result<()> {
-    daemon_startup("agents").await
-}
-
-#[tokio::test]
-#[cfg(unix)]
-async fn agents_no_daemon_uses_embedded_even_with_a_running_daemon() -> Result<()> {
-    daemon_startup("agents-no-daemon").await
-}
-
-#[tokio::test]
-#[cfg(unix)]
-async fn signed_out_custom_oss_provider_skips_a_running_daemon() -> Result<()> {
+async fn signed_out_custom_oss_provider_uses_embedded_mode() -> Result<()> {
     daemon_startup("oss-custom-cli").await
 }
 
@@ -84,54 +71,6 @@ async fn signed_out_configured_oss_provider_skips_daemon_auto_start() -> Result<
 #[cfg(unix)]
 async fn agents_defers_launch_directory_trust_until_starting_a_task() -> Result<()> {
     daemon_startup("agents-untrusted").await
-}
-
-#[tokio::test]
-#[cfg(unix)]
-async fn agents_cancels_folder_consent_when_daemon_restarts() -> Result<()> {
-    daemon_startup("agents-trust-restart").await
-}
-
-#[tokio::test]
-#[cfg(unix)]
-async fn startup_folder_consent_explains_connection_loss() -> Result<()> {
-    daemon_startup("startup-trust-restart").await
-}
-
-#[tokio::test]
-#[cfg(unix)]
-async fn discovered_managed_daemon_can_restart_with_auto_start_disabled() -> Result<()> {
-    daemon_startup("discovered").await
-}
-
-#[tokio::test]
-#[cfg(unix)]
-async fn incompatible_daemon_can_cancel() -> Result<()> {
-    daemon_startup("mismatch-cancel").await
-}
-
-#[tokio::test]
-#[cfg(unix)]
-async fn incompatible_daemon_can_run_embedded() -> Result<()> {
-    daemon_startup("mismatch-embedded").await
-}
-
-#[tokio::test]
-#[cfg(unix)]
-async fn incompatible_daemon_can_restart_with_confirmed_settings() -> Result<()> {
-    daemon_startup("mismatch-restart").await
-}
-
-#[tokio::test]
-#[cfg(unix)]
-async fn fresh_daemon_requires_confirmation_to_disable_shared_features() -> Result<()> {
-    daemon_startup("mismatch-disable").await
-}
-
-#[tokio::test]
-#[cfg(unix)]
-async fn stopped_daemon_requires_confirmation_to_disable_persisted_features() -> Result<()> {
-    daemon_startup("mismatch-disable-persisted").await
 }
 
 #[tokio::test]
@@ -165,7 +104,7 @@ async fn daemon_exclusion_survives_fork_picker() -> Result<()> {
 }
 
 #[tokio::test]
-async fn daemon_auto_start_preserves_bedrock_onboarding() -> Result<()> {
+async fn embedded_default_preserves_bedrock_onboarding() -> Result<()> {
     daemon_startup("bedrock").await
 }
 
@@ -188,10 +127,10 @@ async fn elevated_local_tui_uses_embedded_without_starting_daemon() -> Result<()
             .output()?;
         ensure!(
             !output.status.success(),
-            "{operation} must reject elevation"
+            "{operation} must reject the retired launcher"
         );
         ensure!(
-            String::from_utf8_lossy(&output.stderr).contains("non-elevated terminal"),
+            String::from_utf8_lossy(&output.stderr).contains("does not start or modify"),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
@@ -232,12 +171,6 @@ async fn restrictive_launcher_uses_embedded_if_daemon_cannot_start() -> Result<(
     daemon_startup("restrictive-job").await
 }
 
-#[tokio::test]
-#[cfg(unix)]
-async fn bedrock_onboarding_starts_runtime_thread_with_running_daemon_credentials() -> Result<()> {
-    daemon_startup("bedrock-running").await
-}
-
 async fn daemon_startup(command: &str) -> Result<()> {
     // The terminal matcher strips whitespace from the rendered model name.
     const MODEL_LABEL: &str = "GPT-5.6Terra";
@@ -266,31 +199,7 @@ async fn daemon_startup(command: &str) -> Result<()> {
             .success(),
         "failed to prepare CLI test executable"
     );
-    let mismatch = command.starts_with("mismatch-");
-    let bedrock_onboarding = matches!(command, "bedrock" | "bedrock-running");
-    let trust_restart = matches!(command, "agents-trust-restart" | "startup-trust-restart");
-    if trust_restart {
-        fs::create_dir(workspace_path.join(".codex"))?;
-        fs::write(
-            workspace_path.join(".codex/config.toml"),
-            "# project settings\n",
-        )?;
-    }
-    let model = if command == "discovered" {
-        Some(
-            app_test_support::create_mock_responses_server_sequence_unchecked(vec![
-                app_test_support::create_final_assistant_message_sse_response(
-                    "Before restart reply",
-                )?,
-                app_test_support::create_final_assistant_message_sse_response(
-                    "After restart reply",
-                )?,
-            ])
-            .await,
-        )
-    } else {
-        None
-    };
+    let bedrock_onboarding = command == "bedrock";
     fs::write(
         home.path().join("config.toml"),
         format!(
@@ -304,11 +213,6 @@ async fn daemon_startup(command: &str) -> Result<()> {
          [projects.{}]\n{}\n",
             if command == "oss-custom-config" {
                 "oss_provider = 'local'"
-            } else if command == "bedrock-running" {
-                // Let the first thread use the model from the selected provider's catalog.
-                "tui.status_line=[\"provider\"]"
-            } else if command == "discovered" {
-                "model = \"test-model\""
             } else {
                 "model = \"gpt-5.6-terra\""
             },
@@ -318,23 +222,10 @@ async fn daemon_startup(command: &str) -> Result<()> {
                  model_providers.local.base_url = 'http://127.0.0.1:9/v1'\n\
                  model_providers.local.requires_openai_auth = false"
                     .to_string()
-            } else if let Some(model) = &model {
-                format!(
-                    r#"tui.status_line = ["model", "thread-id", "thread-name"]
-features.daemon_auto_start = false
-otel.metrics_exporter = "none"
-check_for_update_on_startup = false
-web_search = "disabled"
-model_provider = "local"
-model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "responses" }}"#,
-                    model.uri(),
-                )
             } else if command == "restore" {
                 // Bazel may stage the native executable inside the default temporary write grant.
                 "default_permissions=\":read-only\"\ntui.status_line=[\"model\",\"thread-id\",\"thread-name\"]".to_string()
-            } else if matches!(command, "start" | "resume-fresh")
-                || (mismatch && command != "mismatch-cancel")
-            {
+            } else if matches!(command, "start" | "resume-fresh") {
                 "tui.status_line = ['model', 'thread-id']".to_string()
             } else if bedrock_onboarding {
                 "features.gcp_setup_wizard=false\nfeatures.gateway_setup_wizard=false".to_string()
@@ -342,18 +233,13 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                 String::new()
             },
             serde_json::to_string(&workspace_path)?,
-            if trust_restart {
-                ""
-            } else if command == "agents-untrusted" {
+            if command == "agents-untrusted" {
                 "trust_level = \"untrusted\""
             } else {
                 "trust_level = \"trusted\""
             },
         ),
     )?;
-    let persisted = command == "mismatch-disable-persisted";
-    let disabling = matches!(command, "mismatch-disable" | "mismatch-disable-persisted");
-    let restart = command == "mismatch-restart" || disabling;
     if !bedrock_onboarding && !custom_oss {
         fs::write(
             home.path().join("auth.json"),
@@ -406,76 +292,11 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
     }
     let mut args = vec!["--no-alt-screen".to_string()];
     let mut steps: VecDeque<(&str, &[u8])> = VecDeque::new();
-    if matches!(
-        command,
-        "start"
-            | "restore"
-            | "agents"
-            | "agents-no-daemon"
-            | "agents-untrusted"
-            | "discovered"
-            | "bedrock"
-            | "bedrock-running"
-            | "restrictive-job"
-    ) || mismatch
-        || custom_oss
-        || trust_restart
-    {
-        // A selected package with a stopped daemon avoids installing a release.
-        let managed = home
-            .path()
-            .join("packages/app-server-daemon/current/bin")
-            .join(if cfg!(windows) { "codex.exe" } else { "codex" });
-        fs::create_dir_all(home.path().join("packages/app-server-daemon/current/bin"))?;
-        // Hard links change the executable's ctime and invalidate Rosetta's translation cache.
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&codex, &managed)?;
-        #[cfg(not(unix))]
-        fs::hard_link(&codex, &managed)
-            .or_else(|_| codex_utils_cargo_bin::copy_executable(&codex, &managed))?;
-        if command != "restrictive-job" {
-            codex_uds::prepare_private_socket_directory(&home.path().join("app-server-daemon"))
-                .await?;
-            fs::write(
-                home.path().join("app-server-daemon/settings.json"),
-                if persisted {
-                    r#"{"shutdownGraceSeconds":0,"updater":{"autoUpdateEnabled":false},"featureOverrides":{"api_key_model_discovery":true}}"#
-                } else {
-                    r#"{"shutdownGraceSeconds":0,"updater":{"autoUpdateEnabled":false}}"#
-                },
-            )?;
-        }
+    if command == "start" {
+        fs::create_dir_all(home.path().join("packages/app-server-daemon/current"))?;
     }
     let pid_file = home.path().join("app-server-daemon/daemon.pid");
     let result = async {
-        let mut existing_daemon = if matches!(command, "bedrock-running" | "discovered" | "agents-no-daemon")
-            || command == "oss-custom-cli"
-            || (mismatch && !disabling)
-        {
-            if command == "bedrock-running" {
-                // This Unix-only case uses a daemon-only token and no ambient profiles.
-                env.insert("AWS_CONFIG_FILE".into(), "/dev/null".into());
-                env.insert("AWS_SHARED_CREDENTIALS_FILE".into(), "/dev/null".into());
-                env.remove("AWS_ACCESS_KEY_ID");
-                env.remove("AWS_SECRET_ACCESS_KEY");
-                env.insert("AWS_REGION".into(), "us-west-2".into());
-                env.insert("AWS_BEARER_TOKEN_BEDROCK".into(), "daemon-only-test-token".into());
-            }
-            let started = Command::new(&codex)
-                .env_clear()
-                .envs(&env)
-                .current_dir(&workspace_path)
-                .args(["app-server", "daemon", "start"])
-                .output()?;
-            ensure!(
-                started.status.success(),
-                "{}",
-                String::from_utf8_lossy(&started.stderr)
-            );
-            Some(fs::read(&pid_file)?)
-        } else {
-            None
-        };
         let expected = if command == "restore" {
             MODEL_LABEL
         } else if matches!(command, "missing-resume" | "db-recovery") {
@@ -493,8 +314,8 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             "Erroraddingdirectories:"
         } else if command == "start" {
             args.extend(["--search".into(), "--approve-for-me".into()]);
-            steps.push_back((MODEL_LABEL, b"/status\r"));
-            "Server:Localbackgroundserver"
+            steps.push_back((MODEL_LABEL, b"/daemon\r"));
+            "Notconnectedtothelocalbackgroundserver"
         } else if command == "resume-fresh" {
             args.extend(["--sandbox", "read-only", "resume", "--approve-for-me", "--add-dir", ".", "--strict-config"].map(String::from));
             steps.push_back(("Nosessionsyet", b"\x1b"));
@@ -508,47 +329,10 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             }
             steps.push_back(("provider:local", b"/daemon\r"));
             "Notconnectedtothelocalbackgroundserver"
-        } else if command == "agents-no-daemon" {
-            args.extend(["agents".into(), "--no-daemon".into()]);
-            steps.push_back(("Notasksyet", b"n"));
-            steps.push_back((MODEL_LABEL, b"/daemon\r"));
-            "Notconnectedtothelocalbackgroundserver"
-        } else if command == "agents" {
-            args.push("agents".into());
-            steps.push_back(("Notasksyet", b"n"));
-            steps.push_back((MODEL_LABEL, b"/daemon\r"));
-            steps.push_back(("Restartbackgroundserver", b"\x1b[F\r"));
-            "Restartbackgroundserver?"
-        } else if trust_restart {
-            steps.push_back(("Trustandcontinue", b""));
-            if command == "agents-trust-restart" {
-                args.push("agents".into());
-                steps.push_front(("Notasksyet", b"n"));
-                "Notasksyet"
-            } else {
-                "RestartCodextocontinue."
-            }
         } else if command == "agents-untrusted" {
             args.push("agents".into());
             steps.push_back(("Notasksyet", b"n"));
             "entercontinue·escback"
-        } else if command == "discovered" {
-            args.extend(["--search".into(), "--disable".into(), "daemon_auto_start".into()]);
-            // A confirmed name prevents automatic title requests from consuming the
-            // mock responses reserved for the two user turns.
-            steps.push_back(("test-model", b"/rename daemon-restart-test\r"));
-            steps.push_back(("·daemon-restart-test", b"first prompt\r"));
-            steps.push_back(("Beforerestartreply", b"/daemon\r"));
-            steps.push_back(("Restartbackgroundserver", b"2"));
-            steps.push_back(("Restartbackgroundserver?", b"2\r"));
-            // Offline editing preserves text but suppresses Enter. Observe the command
-            // popup in a complete connected frame before submitting the retained draft.
-            steps.push_back(("test-model", b"/status"));
-            steps.push_back(("/statusshowcurrentsessionconfigurationandtokenusage", b"\r"));
-            // Close the status dialog and wait for the conversation footer to return.
-            steps.push_back(("Server:Localbackgroundserver", b"\x1b"));
-            steps.push_back(("·daemon-restart-test", b"second prompt\r"));
-            "Afterrestartreply"
         } else if elevated_launch || command == "restrictive-job" && elevated {
             if let Some(action) = command.strip_prefix("elevated-") {
                 args.push(action.into());
@@ -557,33 +341,8 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             steps.push_back((MODEL_LABEL, b"\x14"));
             "Runningasadministrator:sharedbackgroundserverdisabled."
         } else if command == "restrictive-job" {
-            steps.push_back((MODEL_LABEL, b"\x14"));
-            "Runningwithoutthesharedbackgroundserver:thisWindowslauncher"
-        } else if mismatch {
-            args.extend(if disabling && !persisted {
-                ["--disable".into(), "auth_elicitation".into()]
-            } else {
-                ["--disable".into(), "api_key_model_discovery".into()]
-            });
-            let input: &[u8] = match command {
-                "mismatch-cancel" => b"\x03",
-                "mismatch-embedded" => b"1",
-                "mismatch-restart" | "mismatch-disable" | "mismatch-disable-persisted" => b"2\r",
-                _ => unreachable!(),
-            };
-            steps.push_back(("Backgroundserverhasincompatiblefeaturesettings", input));
-            if command == "mismatch-cancel" {
-                "--no-daemon"
-            } else {
-                steps.push_back((MODEL_LABEL, b"/status\r"));
-                if restart { "Server:Localbackgroundserver" } else { "Model:" }
-            }
-        } else if command == "bedrock-running" {
-            env.remove("AWS_BEARER_TOKEN_BEDROCK");
-            steps.push_back(("UseanAPIkeyoranotherprovider", b"3"));
-            steps.push_back(("UseAmazonBedrock", b"2"));
-            steps.push_back(("Continuewithdetectedcredentials", b"\r"));
-            "provider:amazon-bedrock-runtime"
+            steps.push_back((MODEL_LABEL, b"/daemon\r"));
+            "Notconnectedtothelocalbackgroundserver"
         } else if bedrock_onboarding {
             // Only Bedrock should make the sign-in menu advertise another provider in this test.
             "UseanAPIkeyoranotherprovider"
@@ -616,12 +375,8 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             } else {
                 steps.push_back(("Nosessionsyet", b"\x1b"));
             }
-            steps.push_back((MODEL_LABEL, b"\x14"));
-            if elevated {
-                "Runningasadministrator:sharedbackgroundserverdisabled."
-            } else {
-                "Runningwithoutthesharedbackgroundserver:--strict-config"
-            }
+            steps.push_back((MODEL_LABEL, b"/daemon\r"));
+            "Notconnectedtothelocalbackgroundserver"
         };
         let program = if cfg!(windows) && command == "restrictive-job" {
             env.insert("CODEX_TEST_RESTRICTIVE_DAEMON_START".into(), "1".into());
@@ -663,8 +418,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             ("\x1b]10;?", b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\"),
             ("\x1b]11;?", b"\x1b]11;rgb:0000/0000/0000\x1b\\"),
         ];
-        // A fresh disable request includes both cold daemon startup and its confirmed restart.
-        let timeout = Duration::from_secs(if disabling { 90 } else { 45 });
+        let timeout = Duration::from_secs(45);
         let result = tokio::time::timeout(timeout, async {
             loop {
                 let bytes = tokio::select! {
@@ -690,15 +444,6 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                         *query = "";
                     }
                 }
-                // PTY reads can split a redraw after the reconnect notice is erased but
-                // before it is repainted. Only inspect completed synchronized updates.
-                if command == "discovered"
-                    && output
-                        .rfind("\x1b[?2026l")
-                        .is_none_or(|end| output[end..].contains("\x1b[?2026h"))
-                {
-                    continue;
-                }
                 let text: String = screen
                     .screen()
                     .contents()
@@ -723,47 +468,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                     {
                         continue;
                     }
-                    if command == "discovered" {
-                        if *ready == "Restartbackgroundserver?" {
-                            existing_daemon = Some(fs::read(&pid_file)?);
-                        }
-                        // A replacement PID can appear before the TUI observes the disconnect.
-                        // Wait for reconnect to clear/rebuild the transcript, so the old
-                        // composer's command popup cannot make the status probe look ready.
-                        if *input == b"/status" && !output.contains("\x1b[3J") {
-                            continue;
-                        }
-                        // The old header can linger while the daemon stops. Check both
-                        // the draft and its Enter against the replacement process and UI.
-                        if (*input == b"/status" || *input == b"\r")
-                            && (!fs::read(&pid_file).is_ok_and(|pid| Some(pid) != existing_daemon)
-                                || text.contains("Reconnecting"))
-                        {
-                            continue;
-                        }
-                    }
-                    if disabling && *ready == "Backgroundserverhasincompatiblefeaturesettings" {
-                        existing_daemon = Some(fs::read(&pid_file)?);
-                        let settings: serde_json::Value = serde_json::from_slice(&fs::read(home.path().join("app-server-daemon/settings.json"))?)?;
-                        if persisted {
-                            ensure!(settings["featureOverrides"]["api_key_model_discovery"] == true);
-                        } else {
-                            ensure!(settings["featureOverrides"]["auth_elicitation"].is_null());
-                        }
-                    }
-                    if trust_restart && *ready == "Trustandcontinue" {
-                        let restarted = tokio::process::Command::new(&codex)
-                            .env_clear()
-                            .envs(&env)
-                            .current_dir(&workspace_path)
-                            .args(["app-server", "daemon", "restart"])
-                            .kill_on_drop(true)
-                            .output()
-                            .await?;
-                        ensure!(restarted.status.success(), "{}", String::from_utf8_lossy(&restarted.stderr));
-                    } else {
-                        writer.send(input.to_vec()).await?;
-                    }
+                    writer.send(input.to_vec()).await?;
                     steps.pop_front();
                     output.clear();
                 } else if steps.is_empty() && text.contains(expected) {
@@ -778,10 +483,6 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                             "expected one migration hint before the {command} error: {}",
                             screen.screen().contents()
                         );
-                    }
-                    if trust_restart {
-                        let config = fs::read_to_string(home.path().join("config.toml"))?;
-                        ensure!(!config.contains("trust_level"), "restart must not grant trust");
                     }
                     if command == "agents-untrusted" {
                         let transition = format!(
@@ -801,28 +502,8 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                             insta::assert_snapshot!("agents_overview_before_folder_consent", transition);
                         });
                     }
-                    if mismatch {
-                        let previous_pid = existing_daemon.as_ref().context("missing original daemon PID")?;
-                        ensure!((fs::read(&pid_file)? != *previous_pid) == restart);
-                        if command == "mismatch-cancel" {
-                            ensure!(text.contains("Cannotusethesharedbackgroundserver:Thissessionrequiresapi_key_model_discoverytobedisabled."));
-                        } else {
-                            ensure!(text.contains("Server:Localbackgroundserver") == restart);
-                            if restart {
-                                let settings: serde_json::Value = serde_json::from_slice(
-                                    &fs::read(home.path().join("app-server-daemon/settings.json"))?
-                                )?;
-                                let flag = if disabling && !persisted {
-                                    "auth_elicitation"
-                                } else {
-                                    "api_key_model_discovery"
-                                };
-                                assert_eq!(settings["featureOverrides"], serde_json::json!({(flag): false}));
-                            }
-                        }
-                    } else if command == "start" {
-                        ensure!(text.contains("Server:Localbackgroundserver"));
-                        ensure!(home.path().join("app-server-daemon/daemon.pid").exists());
+                    if command == "start" {
+                        ensure!(!pid_file.exists(), "normal TUI started a background server");
                     } else if command == "restore" {
                         use base64::{Engine, engine::general_purpose::STANDARD};
                         use sha2::Digest;
@@ -831,7 +512,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                         let Some(id) = status.split_whitespace().find(|s| codex_protocol::ThreadId::from_string(s).is_ok()) else {
                             continue;
                         };
-                        ensure!(pid_file.exists());
+                        ensure!(!pid_file.exists());
                         let executable = codex.to_str().context("executable is not UTF-8")?;
                         let argv = [executable, "resume", id].map(|arg| STANDARD.encode(arg)).join(",");
                         let cwd = STANDARD.encode(workspace_path.to_str().context("workspace path is not UTF-8")?);
@@ -866,25 +547,11 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                         }
                     } else if command == "oss-custom-config" {
                         ensure!(!pid_file.exists(), "custom provider started a daemon");
-                    } else if command == "discovered" {
-                        let previous_pid = existing_daemon.as_ref().context("missing original daemon PID")?;
-                        ensure!(fs::read(&pid_file)? != *previous_pid, "daemon PID did not change");
-                    } else if let Some(existing_daemon) = &existing_daemon {
-                        ensure!(fs::read(&pid_file)? == *existing_daemon);
                     } else if elevated_launch {
                         ensure!(!home.path().join("app-server-daemon").exists());
                         ensure!(!home.path().join("packages/app-server-daemon").exists());
-                    } else if bedrock_onboarding {
-                        ensure!(pid_file.exists() != elevated);
-                    } else if command == "restrictive-job" {
+                    } else if bedrock_onboarding || command == "restrictive-job" {
                         ensure!(!pid_file.exists());
-                        if !elevated {
-                            let contents = screen.screen().contents();
-                            let warning = contents.lines()
-                                .find(|line| line.contains("Running without the shared background server:"))
-                                .context("missing rendered fallback warning")?;
-                            insta::assert_snapshot!("restrictive_launcher_warning", warning.trim());
-                        }
                     }
                     return Ok::<_, anyhow::Error>(());
                 }
@@ -897,7 +564,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
         .await;
         if matches!(
             command,
-            "restore" | "mismatch-cancel" | "missing-resume" | "db-recovery" | "invalid-add-dir"
+            "restore" | "missing-resume" | "db-recovery" | "invalid-add-dir"
         ) && matches!(result, Ok(Ok(())))
         {
             let status = tokio::time::timeout(Duration::from_secs(/*secs*/ 5), exit).await??;
@@ -909,68 +576,8 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
         ))
     }
     .await;
-    // Elevated fresh Bedrock onboarding already verified that no daemon started.
-    if elevated
-        && command == "bedrock"
-        && let Ok((session, Ok(Ok(())))) = &result
-    {
-        session.terminate();
-        return Ok(());
-    }
-    // Stop the detached daemon, including on timeout or failed assertions.
-    let stopped = Command::new(&codex)
-        .env_clear()
-        .envs(&env)
-        .args(["app-server", "daemon", "stop"])
-        .output()?;
     let (session, result) = result?;
     session.terminate();
     result??;
-    if let Some(model) = &model {
-        let requests = core_test_support::responses::received_responses_requests(model).await;
-        let [before, after] = requests.as_slice() else {
-            anyhow::bail!(
-                "expected one model request before and after restart, got {}",
-                requests.len()
-            );
-        };
-        assert!(
-            after
-                .message_input_texts("user")
-                .iter()
-                .any(|text| text == "first prompt")
-        );
-        // A host policy can restrict --search to cached or disabled.
-        let mode = codex_core::config::ConfigBuilder::default()
-            .codex_home(home.path().to_path_buf())
-            .cli_overrides(vec![("web_search".into(), "live".into())])
-            .build()
-            .await?
-            .web_search_mode
-            .value();
-        let expected = match mode {
-            WebSearchMode::Disabled => None,
-            WebSearchMode::Cached => Some(serde_json::Value::Bool(false)),
-            WebSearchMode::Live | WebSearchMode::Indexed => Some(serde_json::Value::Bool(true)),
-        };
-        for (phase, request) in [("before restart", before), ("after restart", after)] {
-            let body = request.body_json();
-            let search = body["tools"]
-                .as_array()
-                .context("request tools")?
-                .iter()
-                .find(|tool| tool["type"] == "web_search");
-            assert_eq!(
-                search.map(|tool| &tool["external_web_access"]),
-                expected.as_ref(),
-                "{phase}"
-            );
-        }
-    }
-    ensure!(
-        stopped.status.success(),
-        "{}",
-        String::from_utf8_lossy(&stopped.stderr)
-    );
     Ok(())
 }

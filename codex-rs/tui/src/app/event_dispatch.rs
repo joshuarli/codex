@@ -188,8 +188,6 @@ impl App {
                     | AppEvent::SelectTranscriptCopy { .. }
                     | AppEvent::ResumeQueuedInput(_)
                     | AppEvent::TranscriptCopyClosed
-                    | AppEvent::ConfirmDaemonUpdate(_)
-                    | AppEvent::RunDaemonUpdate(_)
                     | AppEvent::ThreadInterruptFailed(_)
                     | AppEvent::OlderThreadHistoryLoaded { .. }
                     | AppEvent::InsertHistoryCell(_)
@@ -363,18 +361,6 @@ impl App {
                 }
             }
             AppEvent::RemoteControl(_) | AppEvent::RemoteControlForBackend { .. } | AppEvent::RemoteControlFinished { .. } => {}
-            AppEvent::ConfirmDaemonRestart => self.confirm_daemon_restart(),
-            AppEvent::RunDaemonRestart => {
-                if self.chat_widget.remote_connection.as_ref().is_some_and(|connection| connection.is_managed_daemon)
-                    && self.daemon_restart.is_none()
-                {
-                    self.daemon_restart = Some(tokio::spawn(codex_app_server_daemon::run(
-                        codex_app_server_daemon::LifecycleCommand::Restart {
-                            feature_overrides: Default::default(),
-                        },
-                    )));
-                }
-            }
             AppEvent::ReviewMisalignment(review) => {
                 self.open_misalignment_review(tui, review);
             }
@@ -2380,8 +2366,6 @@ impl App {
             // Existing waits only. A wildcard here would silently route new events to the
             // async driver. Keep guards above this list so partial matches still take priority.
             AppEvent::OpenDaemonMenu
-            | AppEvent::ConfirmDaemonUpdate(..)
-            | AppEvent::RunDaemonUpdate(..)
             | AppEvent::UserVerificationApproved { .. }
             | AppEvent::UserVerificationFinished { .. }
             | AppEvent::ContinueMisalignment(..)

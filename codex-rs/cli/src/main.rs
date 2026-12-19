@@ -3,9 +3,7 @@ use clap::CommandFactory;
 use clap::Parser;
 use clap_complete::Shell;
 use clap_complete::generate;
-use codex_app_server_daemon::BootstrapOptions as AppServerBootstrapOptions;
 use codex_app_server_daemon::LifecycleCommand as AppServerLifecycleCommand;
-use codex_app_server_daemon::RemoteControlMode as AppServerRemoteControlMode;
 use codex_arg0::Arg0DispatchPaths;
 use codex_arg0::arg0_dispatch_or_else;
 use codex_cli::cloud_config;
@@ -39,6 +37,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+const BACKGROUND_DAEMON_RETIRED: &str = "This Codex build does not start or modify a background app-server daemon. Use `codex app-server --stdio` for a foreground server or `codex app-server daemon stop` to stop a legacy instance.";
+
 #[cfg(all(
     target_os = "linux",
     target_env = "musl",
@@ -51,8 +51,6 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 mod app_cmd;
 mod app_server_proxy;
 mod config_override_args;
-mod daemon_install;
-mod daemon_telemetry;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod desktop_app;
 mod doctor;
@@ -645,7 +643,7 @@ struct AppServerCommand {
 #[derive(Debug, clap::Subcommand)]
 #[allow(clippy::enum_variant_names)]
 enum AppServerSubcommand {
-    /// Manage the local app-server daemon.
+    /// Inspect or stop a legacy local app-server daemon.
     Daemon(AppServerDaemonCommand),
 
     /// Proxy stdio bytes to the running app-server control socket.
@@ -671,15 +669,19 @@ struct AppServerDaemonCommand {
 #[derive(Debug, clap::Subcommand)]
 enum AppServerDaemonSubcommand {
     /// Install durable local app-server management for SSH-driven use.
+    #[clap(hide = true)]
     Bootstrap(AppServerBootstrapCommand),
 
     /// Start the local app server daemon if it is not already running.
+    #[clap(hide = true)]
     Start,
 
     /// Restart the local app server daemon.
+    #[clap(hide = true)]
     Restart,
 
     /// Update the daemon package (may interrupt running work).
+    #[clap(hide = true)]
     Update {
         /// Copy and pin this CLI package.
         #[arg(long)]
@@ -690,9 +692,11 @@ enum AppServerDaemonSubcommand {
     },
 
     /// Enable remote control for future starts and a currently running managed daemon.
+    #[clap(hide = true)]
     EnableRemoteControl,
 
     /// Disable remote control for future starts and a currently running managed daemon.
+    #[clap(hide = true)]
     DisableRemoteControl,
 
     /// Stop the local app server daemon.
@@ -799,22 +803,10 @@ fn handle_app_exit(
 /// Run the update action and print the result.
 fn run_update_action(
     action: UpdateAction,
-    cli_executable: Option<&std::path::Path>,
+    _cli_executable: Option<&std::path::Path>,
 ) -> anyhow::Result<()> {
-    if let UpdateAction::Daemon(source) = action {
-        let executable = cli_executable
-            .ok_or_else(|| anyhow::anyhow!("Cannot locate the launching Codex CLI"))?;
-        println!("Updating the local background server...");
-        let status = std::process::Command::new(executable)
-            .args(source.command_args())
-            .env(codex_app_server_daemon::telemetry::HANDOFF_ENV, "1")
-            .status()?;
-        anyhow::ensure!(
-            status.success(),
-            "Daemon update failed with status {status}"
-        );
-        println!("Relaunch Codex to reconnect.");
-        return Ok(());
+    if matches!(action, UpdateAction::Daemon(_)) {
+        anyhow::bail!(BACKGROUND_DAEMON_RETIRED);
     }
     println!();
     let cmd_str = action.command_str();
@@ -883,10 +875,9 @@ fn resolve_windows_update_command_from_path(
         .ok_or_else(|| anyhow::anyhow!("could not find update command `{command}` on PATH"))
 }
 
-async fn run_update_command(root_config_overrides: &CliConfigOverrides) -> anyhow::Result<()> {
+fn run_update_command() -> anyhow::Result<()> {
     #[cfg(debug_assertions)]
     {
-        let _ = root_config_overrides;
         anyhow::bail!(
             "`codex update` is not available in debug builds. Install a release build of Codex to use this command."
         );
@@ -899,55 +890,8 @@ async fn run_update_command(root_config_overrides: &CliConfigOverrides) -> anyho
                 "Could not detect the Codex installation method. Please update manually: https://developers.openai.com/codex/cli/"
             );
         };
-        update_cli_and_daemon(action, root_config_overrides).await
+        run_update_action(action, /*cli_executable*/ None)
     }
-}
-
-#[cfg(any(not(debug_assertions), all(test, unix)))]
-async fn update_cli_and_daemon(
-    action: UpdateAction,
-    root_config_overrides: &CliConfigOverrides,
-) -> anyhow::Result<()> {
-    use anyhow::Context;
-
-    // A replacement server would inherit this invocation's executor and credentials.
-    let pending = if codex_login::is_workload_identity_selected() {
-        eprintln!(
-            "Skipping the background server update because this shell uses workload identity."
-        );
-        Ok(None)
-    } else if codex_login::read_codex_access_token_from_env().is_some() {
-        eprintln!("Skipping the background server update because CODEX_ACCESS_TOKEN is set.");
-        Ok(None)
-    } else if std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).is_some() {
-        eprintln!("Skipping the background server update because CODEX_EXEC_SERVER_URL is set.");
-        Ok(None)
-    } else {
-        // A standalone CLI update can replace a legacy daemon's pin marker.
-        codex_app_server_daemon::CliUpdate::pending().await
-    };
-    run_update_action(action, /*cli_executable*/ None)?;
-    async {
-        let Some(update) = pending? else {
-            return Ok::<_, anyhow::Error>(());
-        };
-        eprintln!("Updating the background server...");
-        let cli_overrides = root_config_overrides
-            .parse_overrides()
-            .map_err(anyhow::Error::msg)?;
-        let config = ConfigBuilder::default()
-            .without_project_context()
-            .cli_overrides(cli_overrides)
-            .build()
-            .await?;
-        let factory = updater_http_client_factory(Ok(config))?;
-        if let Some(output) = update.run(factory).await? {
-            println!("{}", output.message);
-        }
-        Ok(())
-    }
-    .await
-    .context("CLI update succeeded, but the background server update failed. Run `codex app-server daemon update` or use `/daemon` in Codex to retry. If the server failed to restart, run `codex app-server daemon start`.")
 }
 
 fn run_execpolicycheck(cmd: ExecPolicyCheckCommand) -> anyhow::Result<()> {
@@ -1398,12 +1342,15 @@ async fn dispatch_cli(
                 analytics_default_enabled,
                 auth,
             } = app_server_cli;
+            if managed_daemon {
+                anyhow::bail!(BACKGROUND_DAEMON_RETIRED);
+            }
             let log_dir_requested = server_startup.log_dir_requested();
             let strict_config = app_server_strict_config || root_strict_config;
             if subcommand.is_some() {
                 anyhow::ensure!(
                     server_startup == codex_utils_cli::ServerStartupOptions::default(),
-                    "server startup flags require a direct `codex app-server` launch. For a managed daemon, set these options in config.toml."
+                    "server startup flags require a direct `codex app-server` launch."
                 );
             }
             let legacy_option_warnings = server_startup.apply(&mut root_config_overrides);
@@ -1438,20 +1385,11 @@ async fn dispatch_cli(
                         listen
                     };
                     let auth = auth.try_into_settings()?;
-                    if managed_daemon
-                        && matches!(
-                            &transport,
-                            codex_app_server::AppServerTransport::UnixSocket { .. }
-                        )
-                    {
-                        let _ = codex_app_server_daemon::maintain_stderr_log();
-                    }
                     let runtime_options = codex_app_server::AppServerRuntimeOptions {
                         log_dir_requested,
                         legacy_option_warnings,
                         cloud_skills_snapshot,
                         code_mode_host_transport: code_mode_host.into(),
-                        managed_daemon,
                         plugin_mcp_launch,
                         remote_control_startup_mode: match (remote_control, remote_control_disabled)
                         {
@@ -1485,148 +1423,30 @@ async fn dispatch_cli(
                     }
                 }
                 Some(AppServerSubcommand::Daemon(daemon_cli)) => match daemon_cli.subcommand {
-                    AppServerDaemonSubcommand::Bootstrap(bootstrap_cli) => {
-                        let output =
-                            codex_app_server_daemon::bootstrap(AppServerBootstrapOptions {
-                                remote_control_enabled: bootstrap_cli.remote_control,
-                            })
-                            .await?;
-                        println!("{}", serde_json::to_string(&output)?);
-                    }
-                    command @ (AppServerDaemonSubcommand::Start
-                    | AppServerDaemonSubcommand::Restart) => {
-                        let start = matches!(command, AppServerDaemonSubcommand::Start);
-                        let action = if start { "start" } else { "restart" };
-                        let overrides = root_config_overrides
-                            .parse_overrides()
-                            .map_err(anyhow::Error::msg)?;
-                        let layer = codex_config::build_cli_overrides_layer(&overrides);
-                        let features = layer
-                            .get("features")
-                            .and_then(toml::Value::as_table)
-                            .into_iter()
-                            .flatten()
-                            .map(|(name, value)| (name.as_str(), value))
-                            .collect::<std::collections::BTreeMap<_, _>>();
-                        let mut feature_overrides = std::collections::BTreeMap::new();
-                        // Match Features::apply_map's alias precedence.
-                        for (&name, &value) in &features {
-                            if name == "imagegenext" && features.contains_key("image_generation") {
-                                continue;
-                            }
-                            let value = if let Some(table) = value.as_table() {
-                                let Some(enabled) =
-                                    table.get(codex_features::feature_toggle_field(name))
-                                else {
-                                    continue;
-                                };
-                                enabled
-                            } else {
-                                value
-                            };
-                            let feature =
-                                codex_features::feature_for_key(name).ok_or_else(|| {
-                                    anyhow::anyhow!(
-                                        "daemon {action} requires a boolean feature toggle: {name}"
-                                    )
-                                })?;
-                            let enabled = value.as_bool().ok_or_else(|| {
-                                anyhow::anyhow!("daemon {action} requires a boolean enablement for features.{name}")
-                            })?;
-                            feature_overrides.insert(feature.key().to_string(), enabled);
-                        }
-                        let command = if start {
-                            AppServerLifecycleCommand::Start { feature_overrides }
-                        } else {
-                            AppServerLifecycleCommand::Restart { feature_overrides }
-                        };
-                        print_app_server_daemon_output(command).await?;
-                    }
-                    AppServerDaemonSubcommand::Update {
-                        from_cli: true,
-                        yes,
-                    } => {
-                        let result = codex_app_server_daemon::update_from_cli(|request| {
-                            daemon_install::confirm_install(request, yes)
-                        })
-                        .await;
-                        daemon_telemetry::record_command(
-                            &root_config_overrides,
-                            analytics_default_enabled,
-                            "this_cli",
-                            &result,
-                        )
-                        .await;
-                        if let Some(output) = result? {
-                            println!("{}", serde_json::to_string(&output)?);
-                        }
-                    }
-                    AppServerDaemonSubcommand::EnableRemoteControl => {
-                        print_app_server_remote_control_output(AppServerRemoteControlMode::Enabled)
-                            .await?;
-                    }
-                    AppServerDaemonSubcommand::DisableRemoteControl => {
-                        print_app_server_remote_control_output(
-                            AppServerRemoteControlMode::Disabled,
-                        )
-                        .await?;
-                    }
                     AppServerDaemonSubcommand::Stop => {
                         print_app_server_daemon_output(AppServerLifecycleCommand::Stop).await?;
                     }
                     AppServerDaemonSubcommand::Version => {
                         print_app_server_daemon_output(AppServerLifecycleCommand::Version).await?;
                     }
-                    AppServerDaemonSubcommand::PidUpdateLoop {
-                        check_package_ownership: true,
-                        ..
-                    } => return Ok(None),
-                    AppServerDaemonSubcommand::Update {
-                        from_cli: false, ..
+                    // Some remote-control settings changes also restart the process.
+                    // Retiring the entire mutation surface avoids an implicit launch.
+                    AppServerDaemonSubcommand::Bootstrap(AppServerBootstrapCommand {
+                        remote_control: _,
+                    })
+                    | AppServerDaemonSubcommand::Start
+                    | AppServerDaemonSubcommand::Restart
+                    | AppServerDaemonSubcommand::Update {
+                        from_cli: _,
+                        yes: _,
                     }
+                    | AppServerDaemonSubcommand::EnableRemoteControl
+                    | AppServerDaemonSubcommand::DisableRemoteControl
                     | AppServerDaemonSubcommand::PidUpdateLoop {
-                        check_package_ownership: false,
-                        ..
+                        check_package_ownership: _,
+                        restore_release: _,
                     } => {
-                        let cli_overrides = root_config_overrides
-                            .parse_overrides()
-                            .map_err(anyhow::Error::msg)?;
-                        let config = ConfigBuilder::default()
-                            .cli_overrides(cli_overrides)
-                            .build()
-                            .await
-                            .map_err(anyhow::Error::from);
-                        let http_client_factory = updater_http_client_factory(config)?;
-                        if matches!(
-                            daemon_cli.subcommand,
-                            AppServerDaemonSubcommand::Update { .. }
-                        ) {
-                            let result = codex_app_server_daemon::update(http_client_factory)
-                                .await
-                                .map(Some);
-                            daemon_telemetry::record_command(
-                                &root_config_overrides,
-                                analytics_default_enabled,
-                                "public_stable",
-                                &result,
-                            )
-                            .await;
-                            if let Some(output) = result? {
-                                println!("{}", serde_json::to_string(&output)?);
-                            }
-                        } else {
-                            let AppServerDaemonSubcommand::PidUpdateLoop {
-                                restore_release, ..
-                            } = daemon_cli.subcommand
-                            else {
-                                unreachable!()
-                            };
-                            codex_app_server_daemon::run_pid_update_loop(
-                                http_client_factory,
-                                restore_release,
-                            )
-                            .await?;
-                        }
+                        anyhow::bail!(BACKGROUND_DAEMON_RETIRED);
                     }
                 },
                 Some(AppServerSubcommand::Proxy(proxy_cli)) => {
@@ -1889,7 +1709,7 @@ async fn dispatch_cli(
                 root_remote_auth_token_env.as_deref(),
                 "update",
             )?;
-            run_update_command(&root_config_overrides).await?;
+            run_update_command()?;
         }
         Some(Subcommand::Doctor(doctor_cli)) => {
             reject_remote_mode_for_subcommand(
@@ -2607,22 +2427,6 @@ async fn print_app_server_daemon_output(command: AppServerLifecycleCommand) -> a
     Ok(())
 }
 
-fn updater_http_client_factory(
-    config: anyhow::Result<codex_core::config::Config>,
-) -> anyhow::Result<codex_http_client::HttpClientFactory> {
-    let mut config = config?;
-    codex_app_server::in_process::EmbeddedNetworkPolicy::default().activate(&mut config);
-    Ok(config.http_client_factory())
-}
-
-async fn print_app_server_remote_control_output(
-    mode: AppServerRemoteControlMode,
-) -> anyhow::Result<()> {
-    let output = codex_app_server_daemon::set_remote_control(mode).await?;
-    println!("{}", serde_json::to_string(&output)?);
-    Ok(())
-}
-
 async fn run_interactive_tui(
     mut interactive: TuiCli,
     remote: Option<String>,
@@ -2943,83 +2747,6 @@ mod tests {
             format!(
                 "Could not find an absolute update command `{command}` on PATH. Please update manually: https://developers.openai.com/codex/cli/"
             )
-        );
-    }
-
-    #[tokio::test]
-    async fn updater_http_client_factory_honors_respect_system_proxy() {
-        let codex_home = tempfile::tempdir().expect("temporary Codex home");
-        let config = ConfigBuilder::default()
-            .codex_home(codex_home.path().to_path_buf())
-            .cli_overrides(vec![(
-                "features.respect_system_proxy".to_string(),
-                toml::Value::Boolean(true),
-            )])
-            .build()
-            .await
-            .expect("config should load");
-
-        assert_eq!(
-            updater_http_client_factory(Ok(config))
-                .expect("updater configuration")
-                .outbound_proxy_policy(),
-            codex_http_client::OutboundProxyPolicy::RespectSystemProxy
-        );
-    }
-
-    #[test]
-    fn updater_http_client_factory_propagates_config_errors() {
-        assert_eq!(
-            updater_http_client_factory(Err(anyhow::anyhow!("invalid config")))
-                .expect_err("invalid configuration must prevent updates")
-                .to_string(),
-            "invalid config"
-        );
-    }
-
-    #[tokio::test]
-    async fn updater_http_client_factory_enforces_application_requirements() {
-        let home = tempfile::tempdir().expect("temporary Codex home");
-        let requirements = home.path().join("requirements.toml");
-        std::fs::write(
-            &requirements,
-            r#"
-[application.network]
-enabled = true
-[application.network.domains]
-"bedrock-mantle.us-gov-west-1.api.aws" = "allow"
-"chatgpt.com" = "deny"
-"releases.openai.com" = "deny"
-"#,
-        )
-        .expect("write managed requirements");
-        let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-        overrides.system_requirements_path = Some(requirements);
-        let config = ConfigBuilder::default()
-            .codex_home(home.path().to_path_buf())
-            .loader_overrides(overrides)
-            .build()
-            .await
-            .expect("load managed configuration");
-        let factory = updater_http_client_factory(Ok(config)).expect("updater configuration");
-        for host in ["chatgpt.com", "releases.openai.com", "unlisted.example"] {
-            assert_eq!(
-                factory
-                    .network_policy()
-                    .acquire(&format!("https://{host}/").parse().expect("URL"))
-                    .err(),
-                Some(codex_http_client::NetworkPolicyDenied::Destination)
-            );
-        }
-        assert!(
-            factory
-                .network_policy()
-                .acquire(
-                    &"https://bedrock-mantle.us-gov-west-1.api.aws/"
-                        .parse()
-                        .expect("URL")
-                )
-                .is_ok()
         );
     }
 

@@ -47,43 +47,6 @@ fn feature_overrides_allow_daemon_without_allowing_arbitrary_config() {
     }
 }
 
-#[tokio::test]
-async fn daemon_launch_telemetry_counts_one_failure_without_exposing_unknown_os_codes() {
-    use opentelemetry_sdk::metrics::data::AggregatedMetrics;
-    use opentelemetry_sdk::metrics::data::MetricData;
-    use opentelemetry_sdk::metrics::data::ScopeMetrics;
-
-    let metrics = codex_otel::MetricsClient::new(
-        codex_otel::MetricsConfig::in_memory("test", "test", "1", Default::default())
-            .with_runtime_reader(),
-    )
-    .unwrap();
-    let error = anyhow::Error::from(std::io::Error::from_raw_os_error(i32::MAX));
-    let home = TempDir::new().unwrap();
-    daemon_telemetry::record_attempt(&metrics, home.path(), &Err(error.into())).await;
-
-    let snapshot = metrics.snapshot().unwrap();
-    let mut counters = snapshot.scope_metrics().flat_map(ScopeMetrics::metrics);
-    let counter = counters.next().unwrap();
-    assert_eq!(counter.name(), "codex.daemon.start");
-    assert!(counters.next().is_none());
-    let AggregatedMetrics::U64(MetricData::Sum(sum)) = counter.data() else {
-        panic!("expected daemon attempt counter");
-    };
-    let mut points = sum.data_points();
-    let point = points.next().unwrap();
-    assert!(points.next().is_none());
-    assert_eq!(point.value(), 1);
-    let tags: std::collections::BTreeMap<_, _> = point
-        .attributes()
-        .map(|a| (a.key.as_str(), a.value.to_string()))
-        .collect();
-    assert_eq!(tags["outcome"], "failed");
-    assert_eq!(tags["failure_reason"], "other");
-    assert_eq!(tags["failure_stage"], "unknown");
-    assert_eq!(tags["os_error_kind"], "other");
-}
-
 #[test]
 fn daemon_launch_telemetry_records_once_on_connection_or_early_return() {
     for mode in [Some("in_process"), Some("local_daemon"), None] {
@@ -473,40 +436,4 @@ fn daemon_eligibility_preserves_launch_options_and_explains_exclusions() {
             Some(expected)
         );
     }
-}
-
-#[test]
-fn daemon_exclusion_warning_snapshot() {
-    use crate::history_cell::HistoryCell;
-    let cell = crate::history_cell::StartupWarningsCell::new(vec![
-        "Running without the shared background server: --strict-config requires embedded mode."
-            .into(),
-        format!(
-            "Running without the shared background server: {} requires embedded mode.",
-            daemon_startup::WSL_DRVFS_EXCLUSION
-        ),
-        format!(
-            "Running without the shared background server: {} requires embedded mode.",
-            daemon_startup::CONFIG_OVERRIDE_EXCLUSION
-        ),
-        format!(
-            "Running without the shared background server: {} requires embedded mode.",
-            daemon_startup::GATEWAY_SIGN_IN_EXCLUSION
-        ),
-        format!(
-            "Running without the shared background server: {} requires embedded mode.",
-            daemon_startup::OSS_ENDPOINT_EXCLUSION
-        ),
-        format!(
-            "Running without the shared background server: {} requires embedded mode.",
-            daemon_startup::CUSTOM_OSS_PROVIDER_EXCLUSION
-        ),
-    ]);
-    let text = cell
-        .transcript_lines(/*width*/ 80)
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n");
-    insta::assert_snapshot!("daemon_exclusion_warning", text);
 }
