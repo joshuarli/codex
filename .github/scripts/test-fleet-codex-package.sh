@@ -99,4 +99,14 @@ for override in CODEX_SKIP_BWRAP_BUILD CODEX_BWRAP_SOURCE_DIR; do
         env "$override=" "$build" "$target" "$tmp" "$tmp/rejected"
     test ! -e "$tmp/rejected"
 done
-printf 'fleet package: verified archive, byte and mode parity, reproducibility, 11 package negative cases, and 2 release override rejections\n'
+mkdir -m 0755 "$tmp/public-forge"
+mkdir -m 0700 "$tmp/private-forge"
+ln -s "$tmp/private-forge" "$tmp/symlink-forge"
+for store in "$tmp/public-forge" "$tmp/symlink-forge" "$tmp/missing-forge"; do
+    reject 'Forge store must be an existing owner-only directory' \
+        env FLEET_FORGE_STORE="$store" "$build" "$target" "$tmp" "$tmp/rejected"
+done
+reject 'a Forge store cannot be used for the LLVM reference' \
+    env FLEET_FORGE_STORE="$tmp/private-forge" "$build" --llvm-reference "$target" "$tmp" "$tmp/rejected"
+test ! -e "$tmp/rejected"
+printf 'fleet package: verified archive, reproducibility, 11 package negatives, and 6 release guard rejections\n'

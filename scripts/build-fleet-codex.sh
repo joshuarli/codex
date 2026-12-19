@@ -48,6 +48,16 @@ fi
 
 v8_dir=$(absolute "$2")
 out=$(absolute "$3")
+store_mode=isolated
+private_store=
+if [ -n "${FLEET_FORGE_STORE:-}" ]; then
+    [ "$mode" = forge-strict ] || die 'a Forge store cannot be used for the LLVM reference'
+    private_store=$(absolute "$FLEET_FORGE_STORE")
+    [ -d "$private_store" ] && [ ! -L "$private_store" ] &&
+        [ "$(stat -c '%u:%a' -- "$private_store")" = "$(id -u):700" ] ||
+        die 'Forge store must be an existing owner-only directory (mode 0700)'
+    store_mode=private-reuse
+fi
 parent=$(dirname -- "$out")
 [ -d "$parent" ] || die "output parent is not a directory: $parent"
 [ ! -e "$out" ] && [ ! -L "$out" ] || die "output already exists: $out"
@@ -128,7 +138,7 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 CARGO_TARGET_DIR=$work/target
 FORGE_HOME=$work/forge
-FORGE_STORE=$work/forge-store
+FORGE_STORE=${private_store:-$work/forge-store}
 FORGE_OFFLINE=1
 FORGE_CARGO=$rust/cargo
 FORGE_RUSTC=$rust/rustc
@@ -229,6 +239,7 @@ cat > "$work/package/codex-build-receipt.json" <<RECEIPT
   "buildlibRevision": "$BUILDLIB_REV",
   "toolsLockSha256": "$tools_hash",
   "cargoLockSha256": "$cargo_hash",
+  "forgeStoreMode": "$store_mode",
   "forgeSha256": "$forge_hash",
   "forgeBackendSha256": "$backend_hash",
   "rustCodegenScope": "linked target Rust crates; excludes prebuilt Rust std, host build scripts and proc-macros, and native C/C++ inputs",

@@ -68,6 +68,10 @@ It requires Rust commit `5b7b37aefcb5b2fba3c2392bc9065b9e4602d494`, the
 release's matching nightly; normal upstream development stays on the
 repository's stable Rust pin.
 
+The compiler-host proc macros can require the native musl `libgcc_s` from
+that Rust distribution's host environment even with the GCC-free fleet
+Clang/LLD driver. It must not be bundled in the static target package.
+
 For a cold workspace, the pinned nightly can hydrate Git dependencies with
 Cargo's supported shallow mode without substituting any pinned sources:
 
@@ -87,6 +91,11 @@ XSH executable pinned by that Buildlib checkout. Buildlib validates and
 extracts the same archive bytes from local files with no tool download. The
 bundled bubblewrap always uses the checked-in source; its build must report
 the expected version before the final helper digest is embedded.
+
+For long or resumed Forge runs, optionally set `FLEET_FORGE_STORE` to an
+existing mode-0700 directory owned by the build user. It uses Forge's native
+private content-addressed cache; target outputs are still assembled from a new
+build directory and pass the same static linkage and provenance checks.
 
 Forge is the default, with `--no-llvm-fallback` for linked target Rust units.
 Use `--llvm-reference` only to compare the same target and nightly through
